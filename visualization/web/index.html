@@ -268,6 +268,10 @@
       </section>
       <section>
         <h2>Fitness <small>click a point to replay that generation</small></h2>
+        <div class="row" style="justify-content:flex-end;margin:-4px 0 6px"><div class="seg" id="scaleSeg" style="width:150px">
+          <button data-log="1" title="log-scale generation axis: early generations get more room">log gens</button>
+          <button data-log="0" title="every generation gets the same width">linear</button>
+        </div></div>
         <div class="chart"><canvas id="fitChart" height="150"></canvas><div class="tip" id="fitTip"></div></div>
         <div class="chartLegend">
           <span><i style="background:var(--accent)"></i>best</span>
@@ -1171,11 +1175,42 @@ function axisLabels(f, lo, hi, n, fmtY) {
     cx.beginPath(); cx.moveTo(pad.l, y); cx.lineTo(pad.l + iw, y); cx.stroke();
     cx.textAlign = "right"; cx.fillText(fmtY(v), pad.l - 6 * dpr, y + 3 * dpr);
   }
-  cx.textAlign = "left"; cx.fillText("gen 1", pad.l, pad.t + ih + 13 * dpr);
-  cx.textAlign = "right"; cx.fillText("gen " + n, pad.l + iw, pad.t + ih + 13 * dpr);
+  // generation ticks: powers of ten (and 2×, 5×) on a log axis, just the ends on a linear one
+  const ticks = [1];
+  if (logX) for (let p = 1; p <= n; p *= 10) for (const m of [1, 2, 5]) if (p * m > 1 && p * m < n) ticks.push(p * m);
+  ticks.push(n);
+  // place the end labels first, then fill in ticks that don't collide with anything already placed
+  const y = pad.t + ih + 13 * dpr, gap = 8 * dpr, placed = [];
+  const span = (g, align) => {
+    const x = xOf(f, g - 1, n), w = cx.measureText(label(g)).width;
+    return align === "left" ? [x, x + w] : align === "right" ? [x - w, x] : [x - w / 2, x + w / 2];
+  };
+  const label = g => g === 1 ? "gen 1" : g === n ? "gen " + n : String(g);
+  const put = (g, align) => {
+    const [a, b] = span(g, align);
+    if (placed.some(([p, q]) => a < q + gap && b > p - gap)) return;
+    placed.push([a, b]);
+    cx.textAlign = align; cx.fillText(label(g), xOf(f, g - 1, n), y);
+    if (g !== 1 && g !== n) { cx.strokeStyle = "#1c242e"; cx.beginPath(); cx.moveTo(xOf(f, g - 1, n), pad.t); cx.lineTo(xOf(f, g - 1, n), pad.t + ih); cx.stroke(); }
+  };
+  put(1, "left");
+  if (n > 1) put(n, "right");
+  ticks.slice(1, -1).forEach(g => put(g, "center"));
 }
 function drawCharts() { if (activeTab === "overview") { drawFitChart(); drawLapChart(); } }
-const xOf = (f, i, n) => f.pad.l + (n <= 1 ? f.iw / 2 : f.iw * i / (n - 1));
+function renderScaleSeg() { for (const b of $("scaleSeg").children) b.classList.toggle("on", (b.dataset.log === "1") === logX); }
+$("scaleSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  logX = b.dataset.log === "1";
+  try { localStorage.setItem("logX", logX ? "1" : "0"); } catch (err) {}
+  renderScaleSeg(); drawCharts();
+});
+// x position of generation index i (0-based) of n; log scale spreads out the early generations
+let logX = true;
+try { logX = localStorage.getItem("logX") !== "0"; } catch (e) {}
+const xFrac = (i, n) => n <= 1 ? 0.5 : logX ? Math.log(i + 1) / Math.log(n) : i / (n - 1);
+const xOf = (f, i, n) => f.pad.l + f.iw * xFrac(i, n);
+const iOfFrac = (t, n) => logX ? Math.round(Math.exp(t * Math.log(n))) - 1 : Math.round(t * (n - 1));
 function genMarker(f, n) {
   if (!viewGen || !n) return;
   const vx = xOf(f, viewGen - 1, n);
@@ -1192,8 +1227,11 @@ function drawFitChart() {
   const y = v => pad.t + ih - ih * (v - lo) / (hi - lo);
   axisLabels(f, lo, hi, n, v => Math.abs(v) >= 1000 ? (v / 1000).toFixed(1) + "k" : v.toFixed(0));
   cx.fillStyle = "#46e08a30";
-  const bw = Math.max(1, f.iw / Math.max(n, 1));
-  history.forEach((h, i) => { const hh = ih * h.completion_rate; cx.fillRect(xOf(f, i, n) - bw / 2, pad.t + ih - hh, bw, hh); });
+  history.forEach((h, i) => {
+    const x0 = i ? (xOf(f, i - 1, n) + xOf(f, i, n)) / 2 : xOf(f, 0, n);
+    const x1 = i < n - 1 ? (xOf(f, i, n) + xOf(f, i + 1, n)) / 2 : xOf(f, i, n);
+    const hh = ih * h.completion_rate; cx.fillRect(x0, pad.t + ih - hh, Math.max(1, x1 - x0), hh);
+  });
   genMarker(f, n);
   line(cx, avg.map((v, i) => [xOf(f, i, n), y(v)]), "#5b6878", 1.4 * dpr);
   line(cx, best.map((v, i) => [xOf(f, i, n), y(v)]), css("--accent"), 2 * dpr);
@@ -1244,7 +1282,7 @@ for (const c of Object.values(charts)) {
   const idx = e => {
     const n = history.length; if (!n) return null;
     const r = c.el.getBoundingClientRect(), x = (e.clientX - r.left) * dpr, pl = 46 * dpr, iw = c.el.width - pl - 10 * dpr;
-    return Math.max(0, Math.min(n - 1, Math.round((x - pl) / iw * (n - 1))));
+    return Math.max(0, Math.min(n - 1, iOfFrac(Math.max(0, Math.min(1, (x - pl) / iw)), n)));
   };
   c.el.addEventListener("mousemove", e => { c.hover = idx(e); drawCharts(); });
   c.el.addEventListener("mouseleave", () => { c.hover = null; drawCharts(); });
@@ -1292,7 +1330,7 @@ window.addEventListener("keydown", e => {
 });
 
 (async function init() {
-  renderColorLegend();
+  renderColorLegend(); renderScaleSeg();
   await loadTrack(); await loadConfig(); await loadHistory();
   resize(); connect(); requestAnimationFrame(draw);
 })();
