@@ -1,9 +1,37 @@
 # Racing Generations
 
 An evolutionary AI racing simulator. A population of cars, each driven by a small neural
-network, races on a track; a genetic algorithm breeds the best drivers into the next
+network, races on a track; an evolutionary algorithm breeds the best drivers into the next
 generation. Over a few dozen generations the cars go from crashing at the first corner to
 lapping the circuit cleanly.
+
+Three algorithms and three training regimes can be mixed freely:
+
+| Algorithm | What evolves |
+|---|---|
+| **Genetic algorithm** (default) | weights of a fixed `15 → 16 → 16 → 3` network; elitism, tournament selection, crossover, mutation |
+| **MAP-Elites** | the best driver for every *driving style* (average speed × distance from the centre line) — a map of different solutions, not one winner |
+| **NEAT** | the network's *structure* (neurons and connections) as well as its weights, with speciation |
+
+| Track mode | Each generation races on |
+|---|---|
+| **fixed** | the same track (drivers can memorise it) |
+| **random** | brand-new procedurally generated tracks (half clockwise), so drivers must learn to *drive* |
+| **poet** | a POET-style curriculum: difficulty levels are added when the drivers solve the current ones, but only if a new level is neither impossible nor trivial for the best drivers (POET's "minimal criterion"); every generation races a fresh layout at each level |
+
+### Key result: memorising vs. learning to drive
+
+GA, population 100, 150 generations, then the best driver races alone on 10 tracks it never
+saw (the other 4 built-in tracks + 6 generated ones, difficulty 0.2–0.7):
+
+| Trained on | Finished held-out tracks | Average progress |
+|---|---|---|
+| the racetrack only (`fixed`) | 0 % | 28 % |
+| new random tracks every generation (`random`) | **90 %** | **92 %** |
+| POET curriculum (`poet`, fresh layouts per difficulty level) | 80 % | 87 % |
+| POET with the *same* tracks every generation (`fresh_tracks=False`, 120 gens, 2 seeds) | 0 % | 16–25 % |
+
+Single seed per row — treat these as a demonstration, not a statistical result. `python -m experiments.curriculum_experiment --gens 150 --seeds 10` reproduces it with more seeds.
 
 ## Design: highway-env tracks + a vectorised highway-env bicycle model
 
@@ -36,8 +64,21 @@ python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python main.py
 ```
 
-This starts a local web dashboard at <http://localhost:8000> where you can watch training
-live, switch tracks and tweak parameters.
+This starts a local web dashboard at <http://localhost:8000>:
+
+- **Live race** of the whole population; colour cars by performance, origin (elite / mutant /
+  crossover), family lineage or speed.
+- **Generation tiles** under the track: click any generation to replay all of its cars exactly
+  as they raced (deterministic replays), or only its best driver; compare generations.
+- **Overview** — stats, fitness and lap-time charts (log-scale generations), speed & controls.
+- **Generations** — table of every generation.
+- **Car** — click any car: its 15 sensor inputs, a live diagram of its network (fixed or NEAT),
+  its steering / throttle / brake decision, its parents and its score breakdown.
+- **Rewards** — every fitness term in plain English, editable weights, a worked example and
+  where the points came from each generation.
+- **Lab** — switch algorithm (GA / MAP-Elites / NEAT) and track mode (fixed / random / POET);
+  the MAP-Elites archive map (click a cell to watch that driving style), NEAT species,
+  the POET curriculum, and a one-click generalisation test on 9 tracks.
 
 Headless training from Python:
 
@@ -45,7 +86,10 @@ Headless training from Python:
 from config import Config
 from evolution.evolution import Trainer
 
-t = Trainer(Config(), seed=0)
+cfg = Config()
+cfg.evolution.algorithm = "ga"        # or "map_elites", "neat"
+cfg.race.track_mode = "random"        # or "fixed", "poet"
+t = Trainer(cfg, seed=0)
 for stats in t.run(30):
     print(stats.generation, stats.best_fitness, stats.completion_rate, stats.best_lap)
 t.save("saved_models/run.npz")
@@ -57,17 +101,25 @@ t.save("saved_models/run.npz")
 config.py                 every tunable number (Physics/Sensor/Network/Fitness/Evolution/Race configs)
 main.py                   entry point: web dashboard
 simulation/
-  tracks.py               highway-env road networks -> sampled Track geometry; TRACK_NAMES, load_track()
+  tracks.py               highway-env road networks -> sampled Track geometry; track specs
+                          ("racetrack", "random:42:0.35"), procedural generator with difficulty
   vehicle.py              VehicleBatch: vectorised highway-env bicycle model
   sensors.py              ray casts, Frenet (progress / lateral offset), curvature look-ahead
   environment.py          RaceSimulation: whole population in lock-step, terminations, lap timing
 ai/
   neural_network.py       NetworkLayout: flat genome <-> layers, batched forward pass
   driver.py               network outputs -> steering / throttle / brake
+  policy.py               Policy interface (act / subset / graph / node_values), MLPPolicy, MultiPolicy
+  neat_network.py         NEATPolicy: batched evaluation of variable-topology networks
   genome.py               save/load a single genome
 evolution/
-  evolution.py            Race (sim + drivers), Trainer (generations, stats, replays, save/load)
-  population.py           fitness function, next_generation()
+  evolution.py            Race (sim + Policy), Trainer (generations over 1+ tracks, stats, replays, save/load)
+  algorithms.py           Algorithm interface, GeneticAlgorithm, make_algorithm()
+  map_elites.py           MAP-Elites archive over (speed, racing line)
+  neat.py                 NEAT genomes, speciation, innovation tracking
+  curriculum.py           which tracks each generation races: fixed / random
+  poet.py                 POET-style track curriculum with a minimal criterion
+  population.py           fitness function, GA next_generation() with lineage
   selection.py            rank, tournament
   mutation.py             gaussian mutation
   crossover.py            uniform and per-neuron crossover
@@ -134,6 +186,8 @@ All scripts run headless, write CSVs and PNGs to `experiments/results/<name>/`, 
 .venv/bin/python -m experiments.fitness_experiment    --gens 30 --seeds 3   # speed / safety / balanced
 .venv/bin/python -m experiments.algorithm_comparison  --gens 30 --seeds 3   # GA vs random search
 .venv/bin/python -m experiments.generalization --track racetrack --gens 40 --seeds 3
+.venv/bin/python -m experiments.curriculum_experiment --gens 150            # fixed vs random vs POET, held-out tracks
+.venv/bin/python -m experiments.curriculum_experiment --algorithm neat --gens 100
 ```
 
 - `runs.csv` — every `GenerationStats` row per variant × seed (plus `best_so_far`).
@@ -157,7 +211,6 @@ learning progress of `Trainer` with a fixed seed, deterministic replays and save
 
 ## Roadmap
 
-- **NEAT** — evolve network topology as well as weights.
 - **Car-to-car collisions** — real racing with overtaking instead of ghost cars.
 - **RL comparison** — train a PPO/SAC agent on the same highway-env tracks and compare sample
   efficiency and lap times with the GA.
