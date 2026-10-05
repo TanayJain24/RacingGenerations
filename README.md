@@ -1,1 +1,163 @@
-# Racecar Simulator
+# Racing Generations
+
+An evolutionary AI racing simulator. A population of cars, each driven by a small neural
+network, races on a track; a genetic algorithm breeds the best drivers into the next
+generation. Over a few dozen generations the cars go from crashing at the first corner to
+lapping the circuit cleanly.
+
+## Design: highway-env tracks + a vectorised highway-env bicycle model
+
+- **Tracks** are [highway-env](https://github.com/Farama-Foundation/HighwayEnv) `RoadNetwork`s:
+  the three built-in racetracks (`racetrack`, `oval`, `large`) are used as-is, and the custom
+  tracks (`hairpins`, `technical`, `random`) are built from highway-env `PolyLaneFixedWidth`
+  lanes. Each network is sampled once into a closed, uniformly spaced centre line (tangents,
+  normals, curvature, half-width) so sensors and progress tracking run as NumPy array maths.
+- **Vehicle dynamics** are highway-env's kinematic bicycle model
+  (`highway_env.vehicle.kinematics.Vehicle.step`), but stepped for the whole population in one
+  NumPy call (`simulation/vehicle.py`). Stepping highway-env vehicles one by one costs
+  ~80 µs per car per step (mostly lane lookup); the batched version runs the same equations
+  for 100 cars in about the time of one. `tests/test_vehicle_matches_highway.py` checks that,
+  with `max_lateral_accel=None` and `drag=0`, the batch matches highway-env to 1e-9.
+- Two optional additions on top of highway-env, both in `PhysicsConfig`: a **grip limit**
+  (`max_lateral_accel`, so cars that take a corner too fast run wide and braking matters) and
+  linear **drag**.
+- Cars are "ghosts" (no car-to-car collisions), so every driver gets identical conditions and
+  the live view shows the actual training run.
+
+## Install
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+```
+
+## Run
+
+```bash
+.venv/bin/python main.py
+```
+
+This starts a local web dashboard at <http://localhost:8000> where you can watch training
+live, switch tracks and tweak parameters.
+
+Headless training from Python:
+
+```python
+from config import Config
+from evolution.evolution import Trainer
+
+t = Trainer(Config(), seed=0)
+for stats in t.run(30):
+    print(stats.generation, stats.best_fitness, stats.completion_rate, stats.best_lap)
+t.save("saved_models/run.npz")
+```
+
+## Architecture
+
+```
+config.py                 every tunable number (Physics/Sensor/Network/Fitness/Evolution/Race configs)
+main.py                   entry point: web dashboard
+simulation/
+  tracks.py               highway-env road networks -> sampled Track geometry; TRACK_NAMES, load_track()
+  vehicle.py              VehicleBatch: vectorised highway-env bicycle model
+  sensors.py              ray casts, Frenet (progress / lateral offset), curvature look-ahead
+  environment.py          RaceSimulation: whole population in lock-step, terminations, lap timing
+ai/
+  neural_network.py       NetworkLayout: flat genome <-> layers, batched forward pass
+  driver.py               network outputs -> steering / throttle / brake
+  genome.py               save/load a single genome
+evolution/
+  evolution.py            Race (sim + drivers), Trainer (generations, stats, replays, save/load)
+  population.py           fitness function, next_generation()
+  selection.py            rank, tournament
+  mutation.py             gaussian mutation
+  crossover.py            uniform and per-neuron crossover
+visualization/            web dashboard (server + frontend)
+experiments/              headless experiment scripts + shared runner
+tests/                    pytest suite
+```
+
+## The driver network
+
+Default layout `15 → 16 → 16 → 3` (579 weights), tanh activations. A genome is the flat weight
+vector; a population is a `(P, n_params)` matrix evaluated with one `einsum` per layer.
+
+**Inputs** (all roughly in [-1, 1]):
+
+| # | Input |
+|---|---|
+| 9 | ray distances to the track edge at -90, -50, -25, -10, 0, 10, 25, 50, 90° (÷ 50 m ray length) |
+| 1 | speed ÷ max speed |
+| 1 | sin(heading error relative to the track direction) |
+| 1 | lateral offset from the centre line ÷ half-width |
+| 3 | sin(angle to the track direction 8 / 20 / 40 m ahead) — curvature preview |
+
+**Outputs**: steering in [-1, 1] (× 45°), throttle = (out+1)/2 in [0, 1] (× 5 m/s²),
+brake = max(out, 0) (× 8 m/s²).
+
+A car's race ends when it leaves the track (`crashed`), gains less than 4 m in 3 s (`stuck`),
+falls 8 m behind its best progress (`wrong way`), finishes its laps, or hits the 60 s limit.
+
+## Fitness
+
+Weighted sum (weights in `FitnessConfig`):
+
+| Term | Default weight |
+|---|---|
+| forward progress (per metre) | +1 |
+| completed lap | +500 |
+| seconds left on the clock at the finish | +15 |
+| average speed while alive (per m/s) | +3 |
+| crashed (left the track) | -60 |
+| stuck / wrong way | -60 |
+| mean change in steering per step (jerkiness) | -30 |
+| mean brake input | -10 |
+
+## Genetic algorithm
+
+Per generation (`evolution/population.py::next_generation`):
+
+1. **Elitism** — the top 5 genomes are copied unchanged (so the best fitness never drops on a
+   deterministic track).
+2. **Survivors** — only the top 20% may reproduce.
+3. **Tournament selection** (size 3) among survivors picks the parents.
+4. **Uniform crossover** for 25% of children (each weight from either parent).
+5. **Gaussian mutation** — each weight is perturbed by N(0, 0.25) with probability 0.10.
+
+## Experiments
+
+All scripts run headless, write CSVs and PNGs to `experiments/results/<name>/`, and share
+`--gens`, `--seeds`, `--track`, `--population`, `--max-time`, `--laps`, `--out`, `--quiet`:
+
+```bash
+.venv/bin/python -m experiments.mutation_experiment   --gens 30 --seeds 3   # rates 0.01/0.05/0.10/0.25
+.venv/bin/python -m experiments.population_experiment --gens 30 --seeds 3   # 20/50/100/250 cars
+.venv/bin/python -m experiments.fitness_experiment    --gens 30 --seeds 3   # speed / safety / balanced
+.venv/bin/python -m experiments.algorithm_comparison  --gens 30 --seeds 3   # GA vs random search
+.venv/bin/python -m experiments.generalization --track racetrack --gens 40 --seeds 3
+```
+
+- `runs.csv` — every `GenerationStats` row per variant × seed (plus `best_so_far`).
+- `summary.csv` — final-generation mean/std per variant and the first generation anyone finished.
+- `curves.png` — mean ± std across seeds of best fitness, completion rate and best lap.
+- `generalization` trains on one track, then replays the best genome of selected generations
+  (`--checkpoints`) and the best of the final population on every track: `table.csv`,
+  `summary.csv`, `heatmap.png` (completion and progress per track).
+
+Write your own grid with `experiments.runner.Variant` + `run_grid` / `plot_curves`.
+
+## Tests
+
+```bash
+.venv/bin/pip install pytest
+.venv/bin/python -m pytest tests -q
+```
+
+Covers highway-env equivalence of the vehicle model, track geometry, sensors, the GA operators,
+learning progress of `Trainer` with a fixed seed, deterministic replays and save/load.
+
+## Roadmap
+
+- **NEAT** — evolve network topology as well as weights.
+- **Car-to-car collisions** — real racing with overtaking instead of ghost cars.
+- **RL comparison** — train a PPO/SAC agent on the same highway-env tracks and compare sample
+  efficiency and lap times with the GA.
