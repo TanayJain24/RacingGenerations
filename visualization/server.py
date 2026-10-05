@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from config import Config
+from config import Config, FitnessConfig
 from ai.policy import combine
 from evolution.algorithms import ALGORITHMS
 from evolution.curriculum import CURRICULA
@@ -560,7 +560,7 @@ class Lab:
                     self.trainer.algorithm.name, "evolving")
             return {"config": cfg.to_dict(), "network": network,
                     "algorithms": ALGORITHMS, "curricula": CURRICULA,
-                    "fitnessTerms": terms, "rules": rules,
+                    "fitnessTerms": terms, "rules": rules, "fitnessDefaults": asdict(FitnessConfig()),
                     "inputNames": input_names(cfg), "tracks": TRACK_NAMES, "savedRun": SAVE_PATH.exists()}
 
 

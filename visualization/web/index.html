@@ -465,7 +465,11 @@
       <section>
         <h2>Reward terms <small>edit a weight, then apply</small></h2>
         <div id="terms"></div>
-        <div class="row" style="margin-top:10px"><button id="btnApplyRewards" class="primary grow">Apply weights (from the next generation)</button></div>
+        <div class="row" style="margin-top:10px">
+          <button id="btnApplyRewards" class="primary grow">Apply weights (from the next generation)</button>
+          <button id="btnResetRewards" title="put every reward weight back to its original value">↺ Reset to defaults</button>
+        </div>
+        <div class="hint" id="rewardsChanged"></div>
       </section>
       <section>
         <h2>Race rules</h2>
@@ -509,6 +513,7 @@ let trails = [], trailKey = "";
 let viewGen = 0;              // generation picked in the browser (0 = follow the latest)
 let net = null, netCar = -1, netLoading = false;
 let activeTab = "overview";
+let fitDefaults = {};
 let lastKind = null, lastAlgo = null, lab = null, algoInfo = {}, curricula = {}, pickedAlgo = null, pickedMode = null, algoConfirm = false;
 const ALGO_SHORT = { ga: "genetic algorithm", map_elites: "MAP-Elites", neat: "NEAT", layers: "layer evolution" };
 const cam = { x: 0, y: 0, s: 1 };
@@ -537,7 +542,9 @@ async function loadConfig() {
   $("cCross").value = cfg.evolution.crossover_rate; $("cLaps").value = cfg.race.laps; $("cTime").value = cfg.race.max_time;
   $("netDesc").textContent = "Network: " + c.network;
   algoInfo = c.algorithms || {}; curricula = c.curricula || {};
+  fitDefaults = c.fitnessDefaults || {};
   renderRewards();
+  markChangedRewards();
 }
 async function loadNet(car) {
   netCar = car; netLoading = true;
@@ -1382,7 +1389,7 @@ function renderRewards() {
     <div class="term">
       <div class="sign ${t.sign === "+" ? "p" : "m"}">${t.sign}</div>
       <div><div class="tname">${t.key.replace(/_/g, " ")}</div><div class="per">${t.sign === "+" ? "reward" : "penalty"} = weight × ${t.per}</div></div>
-      <input type="number" step="any" min="0" data-fit="${t.key}" value="${t.weight}" title="weight">
+      <input type="number" step="any" min="0" data-fit="${t.key}" value="${t.weight}" title="default ${fitDefaults[t.key] ?? "—"}">
       <div class="desc">${t.description}</div>
     </div>`).join("");
   $("formula").innerHTML = "fitness =<br>" + terms.map(t =>
@@ -1416,6 +1423,27 @@ function renderRewards() {
     `${pad("crash")}<span class="r">−${fmt(w.crash_penalty)}</span><br><b>total ≈ ${fmt(crash)}</b>` +
     `<br><br><span style="color:var(--muted)">→ finishing is worth ${fmt(total / Math.max(1, crash), 1)}× more than crashing halfway, and every second saved adds ${fmt(w.time_bonus)}.</span>`;
 }
+// highlight weights that differ from the defaults
+function markChangedRewards() {
+  let changed = [];
+  document.querySelectorAll("[data-fit]").forEach(el => {
+    const def = fitDefaults[el.dataset.fit], diff = def != null && +el.value !== def;
+    el.style.borderColor = diff ? "var(--warn)" : "";
+    el.style.color = diff ? "var(--warn)" : "";
+    if (diff) changed.push(`${el.dataset.fit.replace(/_/g, " ")} (default ${def})`);
+  });
+  $("rewardsChanged").innerHTML = changed.length
+    ? `<span style="color:var(--warn)">Changed from default:</span> ${changed.join(", ")}`
+    : "All weights are at their defaults.";
+}
+$("terms").addEventListener("input", markChangedRewards);
+$("btnResetRewards").onclick = () => {
+  document.querySelectorAll("[data-fit]").forEach(el => { if (fitDefaults[el.dataset.fit] != null) el.value = fitDefaults[el.dataset.fit]; });
+  post({ cmd: "config", values: { fitness: { ...fitDefaults } } }).then(() => {
+    loadConfig();
+    $("message").textContent = "Rewards reset to defaults (applied from the next generation)";
+  });
+};
 $("btnApplyRewards").onclick = () => {
   const fitness = {};
   document.querySelectorAll("[data-fit]").forEach(el => fitness[el.dataset.fit] = +el.value);
