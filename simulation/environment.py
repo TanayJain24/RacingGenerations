@@ -17,6 +17,11 @@ RACING, CRASHED, STUCK, WRONG_WAY, FINISHED, TIMEOUT = range(6)
 STATUS_NAMES = ["racing", "crashed", "stuck", "wrong way", "finished", "timeout"]
 
 
+def n_inputs_for(cfg: Config) -> int:
+    """Rays + speed + heading error + lateral offset + curvature look-aheads."""
+    return len(cfg.sensors.ray_angles_deg) + 3 + len(cfg.sensors.lookahead)
+
+
 class RaceSimulation:
     def __init__(self, track: Track, n_cars: int, cfg: Config, rng: np.random.Generator | None = None):
         self.track = track
@@ -32,7 +37,7 @@ class RaceSimulation:
 
     @property
     def n_inputs(self) -> int:
-        return len(self.ray_angles) + 3 + len(self.lookahead)
+        return n_inputs_for(self.cfg)
 
     def reset(self) -> None:
         n, track = self.n, self.track
@@ -62,6 +67,7 @@ class RaceSimulation:
         self.speed_sum = np.zeros(n)
         self.steer_change_sum = np.zeros(n)
         self.brake_sum = np.zeros(n)
+        self.lateral_abs_sum = np.zeros(n)   # for the "racing line" behaviour descriptor
         self.alive_steps = np.zeros(n)
         self.last_action = np.zeros((n, 3))
         self.rays = np.full((n, len(self.ray_angles)), self.cfg.sensors.ray_length)
@@ -124,6 +130,7 @@ class RaceSimulation:
         self.progress[act] += ds[act]
         self.last_s[act] = s[act]
         self.lateral[act] = lat[act]
+        self.lateral_abs_sum[act] += np.abs(lat[act]) / track.half_width
         self.best_progress = np.maximum(self.best_progress, self.progress)
 
         # laps
@@ -156,6 +163,11 @@ class RaceSimulation:
             self.end_time[mask] = self.time
 
     # --------------------------------------------------------------- results
+
+    def behaviour(self) -> np.ndarray:
+        """(n, 2): average speed while racing (m/s), average |offset from centre| / half-width."""
+        steps = np.maximum(self.alive_steps, 1)
+        return np.column_stack([self.speed_sum / steps, self.lateral_abs_sum / steps])
 
     def best_lap_times(self) -> np.ndarray:
         return np.array([min(t) if t else np.nan for t in self.lap_times])

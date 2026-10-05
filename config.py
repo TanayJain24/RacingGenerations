@@ -49,6 +49,7 @@ class FitnessConfig:
 
 @dataclass
 class EvolutionConfig:
+    algorithm: str = "ga"          # "ga" | "map_elites" | "neat"
     population: int = 100
     elite: int = 5                 # copied unchanged into the next generation
     survivor_frac: float = 0.2     # top fraction allowed to reproduce
@@ -70,6 +71,60 @@ class RaceConfig:
     wrong_way_distance: float = 8.0
     offtrack_margin: float = 0.0   # metres of tolerance beyond the edge (car centre)
     start_jitter: float = 0.0      # random lateral start offset (m) for robustness training
+    # Which track(s) each generation races on:
+    #   "fixed"  - always `track`
+    #   "random" - `tracks_per_gen` brand-new procedurally generated tracks every generation
+    #   "poet"   - a curriculum of generated tracks that gets harder as the drivers improve
+    track_mode: str = "fixed"
+    tracks_per_gen: int = 1
+    random_difficulty: float = 0.4   # 0 = gentle, 1 = tight & twisty (random mode)
+
+
+@dataclass
+class MapElitesConfig:
+    # Behaviour space: average speed (m/s) x average distance from the centre line
+    # (fraction of the half-width; 0 = hugs the centre, 1 = rides the edges)
+    bins: tuple = (12, 8)
+    speed_range: tuple = (0.0, 16.0)
+    offset_range: tuple = (0.0, 0.8)
+    random_init: int = 100         # size of the first, fully random batch
+
+
+@dataclass
+class NeatConfig:
+    compat_threshold: float = 3.0  # genomes closer than this share a species
+    c_excess: float = 1.0
+    c_disjoint: float = 1.0
+    c_weight: float = 0.4
+    weight_mutate_rate: float = 0.8
+    weight_perturb_strength: float = 0.5
+    weight_replace_rate: float = 0.1
+    add_connection_rate: float = 0.08
+    add_node_rate: float = 0.03
+    toggle_rate: float = 0.01
+    crossover_rate: float = 0.75
+    interspecies_rate: float = 0.01
+    stagnation: int = 15           # generations without improvement before a species is culled
+    species_elite: int = 1         # champions copied unchanged (species with >= 5 members)
+    survival_threshold: float = 0.2
+    max_nodes: int = 64
+    initial_connection_prob: float = 0.3
+
+
+@dataclass
+class PoetConfig:
+    max_active: int = 4            # tracks trained on at once
+    start_difficulty: float = 0.1
+    check_every: int = 5           # generations between curriculum updates
+    solved_completion: float = 0.25  # an active track counts as "solved" at this completion rate
+    mc_low: float = 0.15           # minimal criterion: a new track must be neither impossible ...
+    mc_high: float = 0.95          # ... nor trivial for the current best drivers (best progress)
+    difficulty_step: tuple = (0.05, 0.15)
+    candidates: int = 6
+    eval_top: int = 10
+    # True: each active track is a difficulty level and every generation races a fresh layout
+    # at that difficulty (generalises far better). False: the exact same tracks every generation.
+    fresh_tracks: bool = True
 
 
 @dataclass
@@ -80,6 +135,9 @@ class Config:
     fitness: FitnessConfig = field(default_factory=FitnessConfig)
     evolution: EvolutionConfig = field(default_factory=EvolutionConfig)
     race: RaceConfig = field(default_factory=RaceConfig)
+    map_elites: MapElitesConfig = field(default_factory=MapElitesConfig)
+    neat: NeatConfig = field(default_factory=NeatConfig)
+    poet: PoetConfig = field(default_factory=PoetConfig)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -88,6 +146,8 @@ class Config:
     def from_dict(cls, d: dict) -> "Config":
         c = cls()
         for section, values in d.items():
+            if not hasattr(c, section):
+                continue
             target = getattr(c, section)
             for k, v in values.items():
                 if hasattr(target, k):

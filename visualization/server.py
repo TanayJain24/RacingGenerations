@@ -25,10 +25,13 @@ from pathlib import Path
 import numpy as np
 
 from config import Config
+from ai.policy import combine
+from evolution.algorithms import ALGORITHMS
+from evolution.curriculum import CURRICULA
 from evolution.evolution import Race, Trainer
 from evolution.population import COMPONENT_OF, FITNESS_TERMS, ORIGIN_NAMES, fitness_components
 from simulation.environment import FINISHED, RACING, STATUS_NAMES
-from simulation.tracks import TRACKS, TRACK_NAMES, Track, load_track
+from simulation.tracks import TRACKS, TRACK_NAMES, Track, describe_spec, load_track, load_track_spec, make_spec
 
 WEB_DIR = Path(__file__).parent / "web"
 SAVE_PATH = Path(__file__).resolve().parent.parent / "saved_models" / "latest.npz"
@@ -70,6 +73,7 @@ class Replay:
         self.paused = False
         self.hold = 0.0
         self.lineage: dict | None = None   # origin / parents / family hue of each replayed car
+        self.track_index, self.track_count = 0, 1
 
 
 class Lab:
@@ -176,12 +180,39 @@ class Lab:
             elif c == "track":
                 self._exit_replay()
                 t.set_track(cmd["name"], int(cmd.get("seed", 0)))
-                self.message = f"Track → {cmd['name']} (population kept: testing generalisation)"
+                self.gen_version += 1
+                self.message = f"Training on a fixed track: {cmd['name']} (population kept)"
+            elif c == "track_mode":
+                self._exit_replay()
+                race = t.cfg.race
+                if "tracks_per_gen" in cmd:
+                    race.tracks_per_gen = int(np.clip(cmd["tracks_per_gen"], 1, 6))
+                if "difficulty" in cmd:
+                    race.random_difficulty = float(np.clip(cmd["difficulty"], 0, 1))
+                t.set_track_mode(cmd["mode"])
+                self.gen_version += 1
+                self.message = f"Tracks: {CURRICULA[cmd['mode']]} (population kept)"
+            elif c == "algorithm":
+                if cmd["name"] not in ALGORITHMS:
+                    return {"ok": False, "error": f"unknown algorithm {cmd['name']}"}
+                self._exit_replay()
+                t.cfg.evolution.algorithm = cmd["name"]
+                t.reset()
+                self.turbo_until = None
+                self.gen_version += 1
+                self.select_version += 1
+                self.message = f"New run with {ALGORITHMS[cmd['name']].split(' · ')[0]} — generation 1, random brains"
+            elif c == "test_tracks":
+                return self._test_tracks(cmd)
             elif c == "watch":
                 return self._start_replay(cmd)
             elif c == "replay_pause":
                 if self.replay is not None:
                     self.replay.paused = not self.replay.paused
+            elif c == "replay_track":
+                if self.replay is not None and self.replay.generation:
+                    return self._start_replay({"kind": self.replay.kind, "gen": self.replay.generation,
+                                               "trackIndex": int(cmd.get("index", 0)), "car": self.replay.car_ids[0]})
             elif c == "replay_restart":
                 if self.replay is not None:
                     self._restart_replay()
@@ -212,23 +243,26 @@ class Lab:
         return {"ok": True}
 
     def _start_replay(self, cmd: dict) -> dict:
-        """kind: generation (all cars) | best (one car) | car (one car of a gen) | compare."""
+        """kind: generation (all cars) | best (its best car) | car (one car) | compare | archive."""
         t = self.trainer
-        n = len(t.best_genomes)
-        if n == 0:
-            return {"ok": False, "error": "finish at least one generation first"}
+        n = len(t.best_index)
         kind = cmd.get("kind", "generation")
         track_name = cmd.get("track")
+        if kind == "archive":
+            return self._start_archive_replay(cmd)
+        if n == 0:
+            return {"ok": False, "error": "finish at least one generation first"}
 
         if kind == "compare":
             gens = cmd.get("gens") or sorted({1, max(1, n // 4), max(1, n // 2), max(1, 3 * n // 4), n})
             gens = [int(np.clip(g, 1, n)) for g in gens][: len(COMPARE_COLORS)]
-            genomes = np.array([t.best_of(g) for g in gens])
-            track = load_track(track_name) if track_name else t.track_of(gens[-1])
-            race = t.replay_race(genomes, track)
-            ids = [int(np.argmax(t.fitness_of(g))) for g in gens]
-            self.replay = Replay(race, "compare", None, [f"Gen {g}" for g in gens],
+            policy = combine([t.best_policy_of(g) for g in gens])
+            track = load_track_spec(track_name) if track_name else t.track_of(gens[-1])
+            ids = [t.best_index[g - 1] for g in gens]
+            self.replay = Replay(t.replay_race(policy, track), "compare", None, [f"Gen {g}" for g in gens],
                                  COMPARE_COLORS[: len(gens)], None, ids)
+            self.replay.lineage = {k: np.array([t.lineage_of(g)[k][i] for g, i in zip(gens, ids)])
+                                   for k in ("origin", "parent_a", "parent_b", "hue")}
             self.message = "Comparing best drivers: " + ", ".join(f"Gen {g}" for g in gens)
         else:
             gen = cmd.get("gen")
@@ -236,22 +270,26 @@ class Lab:
                 gen = t.best_generation_ever
             gen = int(np.clip(gen, 1, n))
             fit = t.fitness_of(gen)
-            track = load_track(track_name) if track_name else t.track_of(gen)
-            same_track = track.name == t.history[gen - 1].track
+            specs = t.specs_of(gen)
+            index = int(np.clip(cmd.get("trackIndex", 0), 0, len(specs) - 1))
+            track = load_track_spec(track_name) if track_name else t.track_of(gen, index)
+            # the stored fitness is only "this race's" score when the generation raced one track
+            exact = (not track_name or track.spec == specs[0]) and len(specs) == 1
             if kind == "generation":
-                genomes, ids = t.genomes_of(gen), list(range(len(fit)))
+                ids = list(range(len(fit)))
                 labels, colors = [], []
                 self.message = f"Replaying all {len(ids)} drivers of generation {gen} on {track.name}"
             else:
-                car = int(np.argmax(fit)) if kind == "best" or cmd.get("car") is None else int(cmd["car"])
-                genomes, ids = t.genomes_of(gen)[car:car + 1], [car]
+                car = t.best_index[gen - 1] if kind == "best" or cmd.get("car") is None else int(cmd["car"])
+                ids = [car]
                 labels, colors = [f"Gen {gen} · car #{car}"], ["#4cc9ff"]
                 self.message = (f"Replaying {'the best driver' if kind == 'best' else f'car #{car}'} "
                                 f"of generation {gen} on {track.name}")
-            race = t.replay_race(genomes, track)
-            final = fit[ids] if same_track else None
-            self.replay = Replay(race, kind if kind != "car" else "best", gen, labels, colors, final, ids)
-            self.replay.lineage = {k: v[ids] for k, v in t.lineage_of(gen).items()}
+            policy = t.policy_of(gen) if kind == "generation" else t.policy_of(gen, ids)
+            self.replay = Replay(t.replay_race(policy, track), kind if kind != "car" else "best", gen,
+                                 labels, colors, fit[ids] if exact else None, ids)
+            self.replay.lineage = {k: np.asarray(v)[ids] for k, v in t.lineage_of(gen).items()}
+            self.replay.track_index, self.replay.track_count = index, len(specs)
             if kind == "generation" and self.selected is not None and self.selected >= len(ids):
                 self.selected = None
         if self.replay.kind != "generation":
@@ -260,9 +298,54 @@ class Lab:
         self._acc = 0.0
         return {"ok": True}
 
+    def _start_archive_replay(self, cmd: dict) -> dict:
+        """MAP-Elites: race elites picked from the archive (one cell, or a spread of styles)."""
+        alg = self.trainer.algorithm
+        if not hasattr(alg, "archive_policy"):
+            return {"ok": False, "error": "the archive only exists for MAP-Elites runs"}
+        cells = [int(c) for c in cmd.get("cells", [])][: len(COMPARE_COLORS)]
+        if not cells:
+            return {"ok": False, "error": "pick at least one archive cell"}
+        ui = alg.ui_state() or {}
+        by_cell = {c["cell"]: c for c in ui.get("cells", [])}
+        labels = [f"{by_cell[c]['speed']:.0f} m/s · {by_cell[c]['offset']:.2f} off-centre" if c in by_cell
+                  else f"cell {c}" for c in cells]
+        track = load_track_spec(cmd["track"]) if cmd.get("track") else self.trainer.track
+        race = self.trainer.replay_race(alg.archive_policy(cells), track)
+        self.replay = Replay(race, "archive", None, labels, COMPARE_COLORS[: len(cells)], None, cells)
+        self.replay.lineage = {k: np.asarray(v) for k, v in alg.archive_lineage(cells).items()}
+        self.selected = 0
+        self.select_version += 1
+        self._acc = 0.0
+        self.message = f"Racing {len(cells)} MAP-Elites archive driver{'s' if len(cells) > 1 else ''} — different driving styles"
+        return {"ok": True}
+
+    def _test_tracks(self, cmd: dict) -> dict:
+        """Generalisation test: race one driver on tracks it may never have seen."""
+        t = self.trainer
+        if not t.best_index:
+            return {"ok": False, "error": "finish at least one generation first"}
+        gen = int(cmd.get("gen") or t.best_generation_ever)
+        policy = t.best_policy_of(gen)
+        trained = set(s for g in range(1, len(t.history) + 1) for s in t.specs_of(g)) if len(t.history) < 400 \
+            else set(t.specs_of(gen))
+        specs = ["racetrack", "oval", "large", "hairpins", "technical"] + \
+                [make_spec("random", 90_000 + k, d) for k, d in enumerate((0.2, 0.4, 0.6, 0.8))]
+        rows = []
+        for spec in specs:
+            r = t.evaluate(policy, spec)
+            lap = r.best_laps[0]
+            rows.append({"spec": spec, "name": describe_spec(spec), "seen": spec in trained,
+                         "finished": bool(r.status[0] == FINISHED), "progress": round(float(r.progress[0]), 3),
+                         "lap": round(float(lap), 2) if np.isfinite(lap) else None,
+                         "status": STATUS_NAMES[int(r.status[0])]})
+        done = sum(r["finished"] for r in rows)
+        self.message = f"Generalisation test: gen {gen}'s best driver finished {done}/{len(rows)} tracks"
+        return _clean({"ok": True, "generation": gen, "rows": rows})
+
     def _restart_replay(self) -> None:
         rp = self.replay
-        rp.race = self.trainer.replay_race(rp.race.drivers.genomes, rp.race.sim.track)
+        rp.race = self.trainer.replay_race(rp.race.policy, rp.race.sim.track)
         rp.hold = 0.0
 
     def _seek(self, target: float) -> None:
@@ -329,7 +412,8 @@ class Lab:
                 "generation": t.generation,
                 "genVersion": self.gen_version,
                 "selectVersion": self.select_version,
-                "track": sim.track.name,
+                "track": sim.track.spec or sim.track.name,
+                "trackName": sim.track.name,
                 "time": round(sim.time, 2),
                 "n": sim.n,
                 "alive": int(alive.sum()),
@@ -341,8 +425,10 @@ class Lab:
                 "carIds": rp.car_ids if rp else None,
                 "speeds": c.speed.round(1).tolist(),
                 "lineage": self._lineage_json(),
-                "elite": t.cfg.evolution.elite if not rp and t.generation > 1 else
-                (t.cfg.evolution.elite if rp and rp.kind == "generation" and (rp.generation or 1) > 1 else 0),
+                "algorithm": t.algorithm.name,
+                "trackMode": t.cfg.race.track_mode,
+                "raceIndex": t.race_count[0] if not rp else rp.track_index + 1,
+                "raceCount": t.race_count[1] if not rp else rp.track_count,
                 "leader": leader,
                 "focus": focus,
                 "focusRays": sim.rays[focus].round(2).tolist(),
@@ -375,6 +461,8 @@ class Lab:
             return None
         info = {"origin": ORIGIN_NAMES[int(lin["origin"][i])], "generation": gen,
                 "hue": round(float(lin["hue"][i]), 1), "parents": []}
+        if self.trainer.algorithm.name == "map_elites" and info["origin"] in ("mutant", "crossover"):
+            info["note"] = "bred from MAP-Elites archive elites (the best driver of a driving style)"
         if gen > 1 and gen - 1 <= len(self.trainer.generation_fitness):
             prev = self.trainer.fitness_of(gen - 1)
             ranks = np.empty(len(prev), int)
@@ -390,17 +478,16 @@ class Lab:
         rp = self.replay
         if rp is None:
             return None
-        if rp.kind == "generation" and rp.generation:
+        if rp.kind == "generation" and rp.generation and rp.track_count == 1:
             h = self.trainer.history[rp.generation - 1]
-            if h.track == rp.race.sim.track.name:
+            if self.trainer.specs_of(rp.generation)[0] == rp.race.sim.track.spec:
                 return round(h.sim_time, 2)
         return self.trainer.cfg.race.max_time
 
     def _inspect(self, race: Race, i: int, parts: dict, fit_now: np.ndarray, prog: np.ndarray) -> dict:
         """Everything about one car: what it sees, what its neurons do, what it chooses."""
-        sim, layout = race.sim, self.trainer.layout
+        sim = race.sim
         obs = race.last_obs[i]
-        acts = layout.trace(race.drivers.genomes[i], obs)
         rp = self.replay
         lap_times = sim.lap_times[i]
         return {
@@ -408,8 +495,7 @@ class Lab:
             "originalIndex": rp.car_ids[i] if rp else i,
             "status": STATUS_NAMES[int(sim.status[i])],
             "inputs": obs.round(3).tolist(),
-            "hidden": [a.round(3).tolist() for a in acts[:-1]],
-            "outputsRaw": acts[-1].round(3).tolist(),
+            "nodes": race.policy.node_values(i, obs),   # every neuron's activation, graph order
             "actions": race.last_actions[i].round(3).tolist(),
             "speed": round(float(sim.cars.speed[i]), 2),
             "steeringDeg": round(float(np.rad2deg(sim.cars.steering[i])), 1),
@@ -427,15 +513,8 @@ class Lab:
         with self.lock:
             race = self.race
             i = int(np.clip(car if car is not None else (self.selected or 0), 0, race.sim.n - 1))
-            layers = self.trainer.layout.unpack(race.drivers.genomes[i])
-            return {
-                "car": i,
-                "sizes": self.trainer.layout.sizes,
-                "weights": [w.round(3).tolist() for w, _ in layers],
-                "biases": [b.round(3).tolist() for _, b in layers],
-                "inputNames": input_names(self.trainer.cfg),
-                "outputNames": OUTPUT_NAMES,
-            }
+            graph = race.policy.graph(i, input_names(self.trainer.cfg))
+            return _clean({"car": i, "selectVersion": self.select_version, **graph})
 
     def track_json(self) -> dict:
         with self.lock:
@@ -452,6 +531,15 @@ class Lab:
                 "tracks": [{"name": k, "description": v[0]} for k, v in TRACKS.items()],
             }
 
+    def lab_json(self) -> dict:
+        with self.lock:
+            t = self.trainer
+            return _clean({"algorithm": t.algorithm.name, "algorithmUI": t.algorithm.ui_state(),
+                           "trackMode": t.cfg.race.track_mode, "curriculumUI": t.curriculum.ui_state(),
+                           "tracksPerGen": t.cfg.race.tracks_per_gen, "difficulty": t.cfg.race.random_difficulty,
+                           "currentSpecs": t.gen_specs,
+                           "currentNames": [describe_spec(x) for x in t.gen_specs]})
+
     def history_json(self) -> dict:
         with self.lock:
             return _clean({"history": [asdict(h) for h in self.trainer.history]})
@@ -466,7 +554,10 @@ class Lab:
             rules = {"laps": race.laps, "maxTime": race.max_time, "stuckTime": race.stuck_time,
                      "stuckDistance": race.stuck_distance, "wrongWay": race.wrong_way_distance,
                      "trackLength": round(self.trainer.track.length, 1)}
-            return {"config": cfg.to_dict(), "network": self.trainer.layout.describe(),
+            layout = self.trainer.layout
+            network = layout.describe() if layout is not None else "NEAT: structure evolves per driver"
+            return {"config": cfg.to_dict(), "network": network,
+                    "algorithms": ALGORITHMS, "curricula": CURRICULA,
                     "fitnessTerms": terms, "rules": rules,
                     "inputNames": input_names(cfg), "tracks": TRACK_NAMES, "savedRun": SAVE_PATH.exists()}
 
@@ -493,7 +584,7 @@ def make_handler(lab: Lab):
             path, _, query = self.path.partition("?")
             params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
             routes = {"/api/track": lab.track_json, "/api/history": lab.history_json,
-                      "/api/config": lab.config_json}
+                      "/api/config": lab.config_json, "/api/lab": lab.lab_json}
             if path in ("/", "/index.html"):
                 self._send((WEB_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/network":

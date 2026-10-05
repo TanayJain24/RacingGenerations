@@ -42,6 +42,7 @@ class Track:
     half_width: float
     spacing: float
     start_index: int = 5
+    spec: str = ""          # how to rebuild it: "racetrack", "random:7", "random:42:0.35" (see load_track_spec)
 
     @property
     def n(self) -> int:
@@ -135,7 +136,8 @@ def _catmull_rom_closed(ctrl: np.ndarray, samples_per_seg: int = 24) -> np.ndarr
     return np.array(out)
 
 
-def network_from_centerline(points: np.ndarray, n_lanes: int = 2, chunks: int = 12) -> RoadNetwork:
+def network_from_centerline(points: np.ndarray, n_lanes: int = 2, chunks: int = 12,
+                            lane_width: float = LANE_WIDTH) -> RoadNetwork:
     """Build a closed highway-env RoadNetwork of PolyLaneFixedWidth lanes around a centre line."""
     pts = _resample_closed(points, 1.0)
     t = np.roll(pts, -1, axis=0) - np.roll(pts, 1, axis=0)
@@ -147,12 +149,12 @@ def network_from_centerline(points: np.ndarray, n_lanes: int = 2, chunks: int = 
     for c in range(chunks):
         idx = np.arange(bounds[c], bounds[c + 1] + 1) % len(pts)
         for lane in range(n_lanes):
-            offset = (lane - (n_lanes - 1) / 2) * LANE_WIDTH
+            offset = (lane - (n_lanes - 1) / 2) * lane_width
             lane_pts = pts[idx] + normal[idx] * offset
             lt = (LineType.CONTINUOUS if lane == 0 else LineType.STRIPED,
                   LineType.CONTINUOUS if lane == n_lanes - 1 else LineType.NONE)
             net.add_lane(names[c], names[(c + 1) % chunks],
-                         PolyLaneFixedWidth([tuple(p) for p in lane_pts], width=LANE_WIDTH, line_types=lt))
+                         PolyLaneFixedWidth([tuple(p) for p in lane_pts], width=lane_width, line_types=lt))
     return net
 
 
@@ -163,6 +165,43 @@ def _random_ctrl(seed: int, n: int = 12, radius: float = 70.0) -> np.ndarray:
     angles = np.linspace(0, 2 * np.pi, n, endpoint=False) * 0.6 + angles * 0.4
     r = radius * rng.uniform(0.55, 1.25, n)
     return np.column_stack([r * np.cos(angles), r * np.sin(angles)])
+
+
+def _valid_layout(center: np.ndarray, half_width: float) -> bool:
+    """Corners not tighter than the track is wide, and no two parts of the track overlapping."""
+    pts = _resample_closed(center, 2.0)
+    t = np.roll(pts, -1, axis=0) - np.roll(pts, 1, axis=0)
+    h = np.unwrap(np.arctan2(t[:, 1], t[:, 0]))
+    curvature = np.abs(np.gradient(h)) / 2.0
+    if curvature.max() * half_width > 0.75:
+        return False
+    d = np.linalg.norm(pts[:, None] - pts[None], axis=2)
+    n = len(pts)
+    idx = np.arange(n)
+    sep = np.minimum(np.abs(idx[:, None] - idx[None]), n - np.abs(idx[:, None] - idx[None]))
+    far = sep * 2.0 > 6 * half_width          # pairs that are far apart along the track
+    return bool(d[far].min() > 2 * half_width + 4.0)
+
+
+def generate_track_layout(seed: int, difficulty: float) -> tuple[np.ndarray, float]:
+    """Procedural closed circuit. difficulty 0 = wide & gentle, 1 = narrow with many tight corners."""
+    d = float(np.clip(difficulty, 0.0, 1.0))
+    half_width = 6.0 - 1.5 * d
+    rng = np.random.default_rng(seed)
+    for attempt in range(60):
+        soften = 1.0 - min(attempt, 40) / 50        # if layouts keep failing, calm the shape down
+        n = 8 + int(round(10 * d * soften))
+        jitter = (0.25 + 0.35 * d) * soften
+        base = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        angles = base + rng.uniform(-0.5, 0.5, n) * (2 * np.pi / n) * jitter
+        lo, hi = 1.0 - (0.15 + 0.4 * d) * soften, 1.0 + (0.1 + 0.15 * d) * soften
+        r = 80.0 * rng.uniform(lo, hi, n)
+        ctrl = np.column_stack([r * np.cos(angles), r * np.sin(angles)])
+        center = _catmull_rom_closed(ctrl)
+        if _valid_layout(center, half_width):
+            # half of the circuits run clockwise, so drivers must learn to turn both ways
+            return (center[::-1].copy() if rng.random() < 0.5 else center), half_width
+    return _catmull_rom_closed(np.column_stack([80 * np.cos(base), 60 * np.sin(base)])), half_width
 
 
 CUSTOM_CONTROL_POINTS = {
@@ -202,16 +241,56 @@ TRACKS = {
 TRACK_NAMES = list(TRACKS)
 
 
+def parse_spec(spec: str) -> tuple[str, int, float | None]:
+    parts = spec.split(":")
+    name = parts[0]
+    seed = int(parts[1]) if len(parts) > 1 and parts[1] else 0
+    difficulty = float(parts[2]) if len(parts) > 2 else None
+    return name, seed, difficulty
+
+
+def make_spec(name: str, seed: int = 0, difficulty: float | None = None) -> str:
+    if difficulty is not None:
+        return f"{name}:{seed}:{difficulty:.2f}"
+    return f"{name}:{seed}" if name == "random" else name
+
+
+def describe_spec(spec: str) -> str:
+    name, seed, difficulty = parse_spec(spec)
+    if name == "random" and difficulty is not None:
+        return f"random #{seed} (difficulty {difficulty:.2f})"
+    return f"random #{seed}" if name == "random" else name
+
+
+@lru_cache(maxsize=512)
+def load_track_spec(spec: str) -> Track:
+    """Build a track from a spec string: a track name, "random:SEED", or "random:SEED:DIFFICULTY"."""
+    name, seed, difficulty = parse_spec(spec)
+    if name == "random" and difficulty is not None:
+        center, hw = generate_track_layout(seed, difficulty)
+        net = network_from_centerline(center, n_lanes=2, lane_width=hw)
+        desc = f"generated · difficulty {difficulty:.2f}, {2 * hw:.0f} m wide"
+        track = track_from_network(describe_spec(spec), desc, net)
+    else:
+        track = load_track(name, seed)
+    track.spec = spec if difficulty is not None or name == "random" else name
+    return track
+
+
 @lru_cache(maxsize=32)
 def load_track(name: str, seed: int = 0) -> Track:
     if name not in TRACKS:
         raise KeyError(f"unknown track {name!r}; choose from {TRACK_NAMES}")
     desc, builder = TRACKS[name]
     if builder is not None:
-        return builder()
+        track = builder()
+        track.spec = name
+        return track
     ctrl = _random_ctrl(seed) if name == "random" else CUSTOM_CONTROL_POINTS[name]
     center = _catmull_rom_closed(ctrl)
     net = network_from_centerline(center, n_lanes=2)
     if name == "random":
         desc = f"{desc} (seed {seed})"
-    return track_from_network(name, desc, net)
+    track = track_from_network(name, desc, net)
+    track.spec = make_spec(name, seed)
+    return track
