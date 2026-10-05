@@ -10,6 +10,32 @@ from evolution.selection import rank, tournament
 from simulation.environment import CRASHED, FINISHED, STUCK, WRONG_WAY, RaceSimulation
 
 
+# Human-readable description of every fitness term, keyed like FitnessConfig.
+# (sign, what the weight multiplies, plain-English explanation)
+FITNESS_TERMS = {
+    "progress": ("+", "metres driven along the track",
+                 "Points for every metre of forward progress along the centre line (capped at the race distance)."),
+    "lap_bonus": ("+", "laps completed",
+                  "A big one-off bonus for each completed lap, so finishing beats almost-finishing."),
+    "time_bonus": ("+", "seconds left on the clock at the finish",
+                   "Only for cars that finish: the faster the lap, the more time is left, the more points."),
+    "avg_speed": ("+", "average speed (m/s) while racing",
+                  "Small reward for driving fast on average, which helps early generations get moving."),
+    "crash_penalty": ("−", "1 if the car left the track",
+                      "Penalty for driving off the track (the car's centre crossing the edge)."),
+    "stuck_penalty": ("−", "1 if stuck or driving the wrong way",
+                      "Penalty for gaining less than the stuck distance within the stuck window, or reversing direction."),
+    "steering_penalty": ("−", "mean change in steering per step (0–2)",
+                         "Penalty for twitchy, zig-zag steering — smooth drivers keep more points."),
+    "brake_penalty": ("−", "mean brake input (0–1)",
+                      "Small penalty for braking, so the AI only brakes when it actually helps."),
+}
+# FitnessConfig field -> key used in fitness_components()
+COMPONENT_OF = {"progress": "progress", "lap_bonus": "laps", "time_bonus": "time", "avg_speed": "speed",
+                "crash_penalty": "crash", "stuck_penalty": "stuck", "steering_penalty": "steering",
+                "brake_penalty": "brake"}
+
+
 def fitness_components(sim: RaceSimulation, f: FitnessConfig) -> dict[str, np.ndarray]:
     """Each named term of the fitness function (already weighted, penalties negative)."""
     race = sim.cfg.race

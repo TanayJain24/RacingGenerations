@@ -39,5 +39,18 @@ class NetworkLayout:
             h = np.tanh(np.einsum("pi,pio->po", h, w) + genomes[:, bs])
         return h
 
+    def trace(self, genome: np.ndarray, x: np.ndarray) -> list[np.ndarray]:
+        """Activations of every layer (hidden..., output) for one genome and one input."""
+        acts, h = [], x
+        for ((fi, fo), _), (ws, bs) in zip(self.shapes, self.slices):
+            h = np.tanh(h @ genome[ws].reshape(fi, fo) + genome[bs])
+            acts.append(h)
+        return acts
+
+    def unpack(self, genome: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+        """[(W (fan_in, fan_out), b), ...] for one genome."""
+        return [(genome[ws].reshape(fi, fo), genome[bs])
+                for ((fi, fo), _), (ws, bs) in zip(self.shapes, self.slices)]
+
     def describe(self) -> str:
         return " → ".join(str(s) for s in self.sizes) + f"  ({self.n_params} params)"

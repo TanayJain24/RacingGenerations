@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -17,9 +17,14 @@ import numpy as np
 from ai.driver import Drivers
 from ai.neural_network import NetworkLayout
 from config import Config
-from evolution.population import compute_fitness, next_generation
+from evolution.population import fitness_components, next_generation
 from simulation.environment import CRASHED, FINISHED, STUCK, WRONG_WAY, RaceSimulation
 from simulation.tracks import Track, load_track
+
+
+def _f32(genomes: np.ndarray) -> np.ndarray:
+    """Round genomes to float32 precision so stored generations replay bit-for-bit."""
+    return genomes.astype(np.float32).astype(np.float64)
 
 
 class Race:
@@ -30,12 +35,19 @@ class Race:
         self.sim = RaceSimulation(track, len(genomes), cfg, rng)
         self.drivers = Drivers(layout, genomes)
         self.actions = np.zeros((len(genomes), 3))
+        # what each car last saw and chose while it was still racing (for the inspector)
+        self.last_obs = np.zeros((len(genomes), self.sim.n_inputs))
+        self.last_actions = np.zeros((len(genomes), 3))
 
     def step(self) -> bool:
         """Advance one physics tick. Returns True when the race is over."""
         if self.sim.done:
             return True
-        self.actions = self.drivers.act(self.sim.observe())
+        active = self.sim.active
+        obs = self.sim.observe()
+        self.actions = self.drivers.act(obs)
+        self.last_obs[active] = obs[active]
+        self.last_actions[active] = self.actions[active]
         self.sim.step(self.actions)
         return self.sim.done
 
@@ -63,6 +75,9 @@ class GenerationStats:
     mutation_strength: float
     sim_time: float
     wall_time: float
+    # contribution of each fitness term: for the generation's best car, and averaged over all cars
+    fitness_best: dict = field(default_factory=dict)
+    fitness_avg: dict = field(default_factory=dict)
 
 
 class Trainer:
@@ -80,8 +95,10 @@ class Trainer:
     def reset(self) -> None:
         """Throw away all progress and start from a random population."""
         self.generation = 1
-        self.genomes = self.layout.random_genomes(self.cfg.evolution.population, self.rng)
+        self.genomes = _f32(self.layout.random_genomes(self.cfg.evolution.population, self.rng))
         self.history: list[GenerationStats] = []
+        self.generation_genomes: list[np.ndarray] = []   # every genome of every generation (float32)
+        self.generation_fitness: list[np.ndarray] = []
         self.best_genomes: list[np.ndarray] = []   # best genome of each generation
         self.best_fitness_ever = -np.inf
         self.best_genome_ever: np.ndarray | None = None
@@ -130,19 +147,25 @@ class Trainer:
 
     def _end_generation(self) -> GenerationStats:
         sim, cfg = self.sim, self.cfg
-        fitness = compute_fitness(sim, cfg.fitness)
+        parts = fitness_components(sim, cfg.fitness)
+        fitness = sum(parts.values())
         self.last_fitness = fitness
         stats = self._stats(sim, fitness)
+        b = int(np.argmax(fitness))
+        stats.fitness_best = {k: float(v[b]) for k, v in parts.items()}
+        stats.fitness_avg = {k: float(v.mean()) for k, v in parts.items()}
         self.history.append(stats)
 
         best = int(np.argmax(fitness))
         self.best_genomes.append(self.genomes[best].copy())
+        self.generation_genomes.append(self.genomes.astype(np.float32))
+        self.generation_fitness.append(fitness.astype(np.float32))
         if fitness[best] > self.best_fitness_ever:
             self.best_fitness_ever = float(fitness[best])
             self.best_genome_ever = self.genomes[best].copy()
             self.best_generation_ever = self.generation
 
-        self.genomes = next_generation(self.genomes, fitness, cfg.evolution, self.rng)
+        self.genomes = _f32(next_generation(self.genomes, fitness, cfg.evolution, self.rng))
         self.generation += 1
         self._start_race()
         return stats
@@ -181,6 +204,17 @@ class Trainer:
         cfg.race.start_jitter = 0.0
         return Race(track or self.track, np.atleast_2d(genomes), self.layout, cfg)
 
+    def genomes_of(self, generation: int) -> np.ndarray:
+        """All genomes of a (1-based) completed generation, in car order."""
+        return self.generation_genomes[generation - 1].astype(np.float64)
+
+    def fitness_of(self, generation: int) -> np.ndarray:
+        return self.generation_fitness[generation - 1].astype(np.float64)
+
+    def track_of(self, generation: int) -> Track:
+        name = self.history[generation - 1].track
+        return load_track(name, self.cfg.race.track_seed if name == "random" else 0)
+
     def best_of(self, generation: int) -> np.ndarray:
         """Best genome of a (1-based) completed generation."""
         return self.best_genomes[generation - 1]
@@ -195,6 +229,10 @@ class Trainer:
             genomes=self.genomes,
             best_genomes=np.array(self.best_genomes) if self.best_genomes else np.zeros((0, self.layout.n_params)),
             best_genome_ever=self.best_genome_ever if self.best_genome_ever is not None else np.zeros(0),
+            gen_genomes=np.concatenate(self.generation_genomes) if self.generation_genomes
+            else np.zeros((0, self.layout.n_params), np.float32),
+            gen_fitness=np.concatenate(self.generation_fitness) if self.generation_fitness else np.zeros(0, np.float32),
+            gen_sizes=np.array([len(g) for g in self.generation_genomes], dtype=int),
             meta=json.dumps({
                 "generation": self.generation,
                 "seed": self.seed,
@@ -219,5 +257,9 @@ class Trainer:
         t.best_fitness_ever = meta["best_fitness_ever"]
         t.best_generation_ever = meta["best_generation_ever"]
         t.history = [GenerationStats(**h) for h in meta["history"]]
+        if "gen_sizes" in d:
+            cuts = np.cumsum(d["gen_sizes"])[:-1]
+            t.generation_genomes = np.split(d["gen_genomes"], cuts) if len(d["gen_sizes"]) else []
+            t.generation_fitness = np.split(d["gen_fitness"], cuts) if len(d["gen_sizes"]) else []
         t._start_race()
         return t
