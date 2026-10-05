@@ -189,11 +189,11 @@ def _builtin(env_id: str) -> RoadNetwork:
 
 
 TRACKS = {
-    "racetrack": ("highway-env racetrack-v0 · tight technical circuit, 10 m wide",
+    "racetrack": ("highway-env racetrack-v1 · tight technical circuit, 10 m wide",
                   lambda: track_from_network("racetrack", TRACKS["racetrack"][0], _builtin("racetrack-v1"))),
-    "oval": ("highway-env racetrack-oval-v0 · simple oval, 15 m wide",
+    "oval": ("highway-env racetrack-oval-v1 · simple oval, 15 m wide",
              lambda: track_from_network("oval", TRACKS["oval"][0], _builtin("racetrack-oval-v1"))),
-    "large": ("highway-env racetrack-large-v0 · long straights, 15 m wide",
+    "large": ("highway-env racetrack-large-v1 · long straights, 15 m wide",
               lambda: track_from_network("large", TRACKS["large"][0], _builtin("racetrack-large-v1"))),
     "hairpins": ("custom · sharp hairpins, 10 m wide", None),
     "technical": ("custom · technical flowing circuit, 10 m wide", None),

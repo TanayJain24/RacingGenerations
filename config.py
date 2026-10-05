@@ -62,6 +62,7 @@ class EvolutionConfig:
 @dataclass
 class RaceConfig:
     track: str = "racetrack"
+    track_seed: int = 0            # only used by the "random" track
     laps: int = 1
     max_time: float = 60.0         # seconds of simulated time per generation
     stuck_time: float = 3.0        # must gain `stuck_distance` metres within this window

@@ -70,7 +70,7 @@ class Trainer:
         self.cfg = cfg or Config()
         self.seed = seed if seed is not None else self.cfg.evolution.seed
         self.rng = np.random.default_rng(self.seed)
-        self.track = load_track(self.cfg.race.track)
+        self.track = load_track(self.cfg.race.track, self.cfg.race.track_seed)
         n_inputs = RaceSimulation(self.track, 1, self.cfg).n_inputs
         self.layout = NetworkLayout(n_inputs, tuple(self.cfg.network.hidden), 3)
         self.reset()
@@ -93,6 +93,7 @@ class Trainer:
         """Switch track; the current generation restarts on the new track."""
         from simulation.tracks import load_track as _load
         self.cfg.race.track = name
+        self.cfg.race.track_seed = seed
         self.track = _load(name, seed)
         self._start_race()
 
@@ -196,6 +197,7 @@ class Trainer:
             best_genome_ever=self.best_genome_ever if self.best_genome_ever is not None else np.zeros(0),
             meta=json.dumps({
                 "generation": self.generation,
+                "seed": self.seed,
                 "best_fitness_ever": self.best_fitness_ever,
                 "best_generation_ever": self.best_generation_ever,
                 "layout": self.layout.sizes,
@@ -209,7 +211,7 @@ class Trainer:
     def load(cls, path: str | Path) -> "Trainer":
         d = np.load(path, allow_pickle=False)
         meta = json.loads(str(d["meta"]))
-        t = cls(Config.from_dict(meta["config"]))
+        t = cls(Config.from_dict(meta["config"]), meta.get("seed"))
         t.genomes = d["genomes"]
         t.best_genomes = list(d["best_genomes"])
         t.best_genome_ever = d["best_genome_ever"] if d["best_genome_ever"].size else None
