@@ -769,23 +769,47 @@ const carStatus = i => frame.cars[i * 4 + 3];
 const cv = $("race"), ctx = cv.getContext("2d");
 let trackPath = null, dpr = 1;
 
+const CHART_IDS = ["fitChart", "lapChart", "mixChart", "netCanvas", "archiveCanvas", "neatChart", "poetChart", "layersChart"];
+// Each chart's on-screen height is fixed in CSS pixels from the start (from its height attribute);
+// only the bitmap is scaled by devicePixelRatio. Never read the height back from the bitmap,
+// or every resize would make the chart taller.
+for (const id of CHART_IDS) {
+  const c = $(id);
+  c.dataset.h = c.getAttribute("height");
+  c.style.height = c.dataset.h + "px";
+}
 function resizeCharts() {
   dpr = window.devicePixelRatio || 1;
-  for (const id of ["fitChart", "lapChart", "mixChart", "netCanvas", "archiveCanvas", "neatChart", "poetChart", "layersChart"]) {
-    const c = $(id), w = c.getBoundingClientRect().width;
-    if (!w) continue;
-    if (!c.dataset.h) c.dataset.h = c.getAttribute("height");   // CSS height, kept before we resize the bitmap
-    c.style.height = c.dataset.h + "px";
-    c.width = Math.round(w * dpr); c.height = Math.round(+c.dataset.h * dpr);
+  for (const id of CHART_IDS) {
+    const c = $(id), w = c.clientWidth;
+    if (!w) continue;                                   // hidden tab: sized when it is shown
+    const W = Math.round(w * dpr), H = Math.round(+c.dataset.h * dpr);
+    if (c.width !== W) c.width = W;
+    if (c.height !== H) c.height = H;
   }
+}
+function redrawAll() {
+  resizeCharts(); drawCharts();
+  if (activeTab === "rewards") renderRewardsHistory();
+  if (activeTab === "lab") renderLab();
+  if (activeTab === "car") updateInspector(true);
 }
 function resize() {
   dpr = window.devicePixelRatio || 1;
   const r = cv.getBoundingClientRect();
   cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
-  resizeCharts(); drawCharts(); renderRewardsHistory();
+  redrawAll();
 }
 window.addEventListener("resize", resize);
+// Layout can change without a window resize (a scrollbar appearing, tab switches, fonts loading):
+// watch the canvases themselves and redraw on the next frame whenever any of them changes size.
+let resizeQueued = false;
+const sizeWatcher = new ResizeObserver(() => {
+  if (resizeQueued) return;
+  resizeQueued = true;
+  setTimeout(() => { resizeQueued = false; resize(); }, 0);   // not rAF: it is paused in background tabs
+});
+[cv, ...CHART_IDS.map($)].forEach(el => sizeWatcher.observe(el));
 
 function fitCamera() {
   const pts = track.left.concat(track.right);
@@ -1451,7 +1475,7 @@ const charts = {
 };
 function chartFrame(c) {
   const cx = c.el.getContext("2d"), W = c.el.width, H = c.el.height;
-  cx.setTransform(1, 0, 0, 1, 0, 0); cx.clearRect(0, 0, W, H);
+  cx.setTransform(1, 0, 0, 1, 0, 0); cx.setLineDash([]); cx.globalAlpha = 1; cx.clearRect(0, 0, W, H);
   const pad = { l: 46 * dpr, r: 10 * dpr, t: 10 * dpr, b: 18 * dpr };
   return { cx, W, H, pad, iw: W - pad.l - pad.r, ih: H - pad.t - pad.b };
 }
@@ -1485,7 +1509,11 @@ function axisLabels(f, lo, hi, n, fmtY) {
   if (n > 1) put(n, "right");
   ticks.slice(1, -1).forEach(g => put(g, "center"));
 }
-function drawCharts() { if (activeTab === "overview") { drawFitChart(); drawLapChart(); } }
+function drawCharts() {
+  if (activeTab !== "overview") return;
+  resizeCharts();                       // cheap: only touches canvases whose size actually changed
+  drawFitChart(); drawLapChart();
+}
 function renderScaleSeg() { for (const b of $("scaleSeg").children) b.classList.toggle("on", (b.dataset.log === "1") === logX); }
 $("scaleSeg").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
@@ -1510,8 +1538,13 @@ function drawFitChart() {
   const c = charts.fit; if (!c.el.width) return;
   const f = chartFrame(c), { cx, pad, ih } = f, n = history.length;
   if (!n) { cx.fillStyle = "#5d6878"; cx.font = `${11 * dpr}px ui-monospace, Menlo`; cx.fillText("waiting for generation 1 to finish…", pad.l, pad.t + ih / 2); return; }
-  const best = history.map(h => h.best_fitness), avg = history.map(h => h.avg_fitness);
-  const lo = Math.min(0, ...avg), hi = Math.max(...best) * 1.05 || 1;
+  const num = v => (typeof v === "number" && isFinite(v)) ? v : null;
+  const best = history.map(h => num(h.best_fitness)), avg = history.map(h => num(h.avg_fitness));
+  const vals = [...best, ...avg].filter(v => v != null);
+  if (!vals.length) return;
+  let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+  const span = (hi - lo) || 1;
+  hi += span * 0.06; if (lo < 0) lo -= span * 0.04;
   const y = v => pad.t + ih - ih * (v - lo) / (hi - lo);
   axisLabels(f, lo, hi, n, v => Math.abs(v) >= 1000 ? (v / 1000).toFixed(1) + "k" : v.toFixed(0));
   cx.fillStyle = "#46e08a30";
@@ -1521,9 +1554,10 @@ function drawFitChart() {
     const hh = ih * h.completion_rate; cx.fillRect(x0, pad.t + ih - hh, Math.max(1, x1 - x0), hh);
   });
   genMarker(f, n);
-  line(cx, avg.map((v, i) => [xOf(f, i, n), y(v)]), "#5b6878", 1.4 * dpr);
-  line(cx, best.map((v, i) => [xOf(f, i, n), y(v)]), css("--accent"), 2 * dpr);
-  hoverMarker(c, f, n, i => y(best[i]), i => {
+  const pts = arr => arr.map((v, i) => v == null ? null : [xOf(f, i, n), y(v)]).filter(Boolean);
+  line(cx, pts(avg), "#5b6878", 1.4 * dpr);
+  line(cx, pts(best), css("--accent"), 2 * dpr);
+  hoverMarker(c, f, n, i => best[i] == null ? null : y(best[i]), i => {
     const h = history[i];
     return `<b>Gen ${h.generation}</b> · ${h.track}<br>best ${fmt(h.best_fitness)} · avg ${fmt(h.avg_fitness)}<br>finished ${Math.round(h.completion_rate * 100)}% · crashed ${Math.round(h.crash_rate * 100)}%<br>best lap ${h.best_lap == null ? "—" : h.best_lap.toFixed(2) + " s"}<br><span style="color:var(--accent)">click to watch this generation</span>`;
   });
@@ -1531,10 +1565,13 @@ function drawFitChart() {
 function drawLapChart() {
   const c = charts.lap; if (!c.el.width) return;
   const f = chartFrame(c), { cx, pad, ih } = f, n = history.length;
-  const laps = history.map(h => h.best_lap), valid = laps.filter(v => v != null);
+  const laps = history.map(h => (typeof h.best_lap === "number" && isFinite(h.best_lap)) ? h.best_lap : null);
+  const valid = laps.filter(v => v != null);
   if (!valid.length) { cx.fillStyle = "#5d6878"; cx.font = `${11 * dpr}px ui-monospace, Menlo`; cx.fillText("no driver has finished a lap yet", pad.l, pad.t + ih / 2); return; }
-  const lo = Math.min(...valid) * 0.97, hi = Math.max(...valid) * 1.02;
-  const y = v => pad.t + ih - ih * (v - lo) / (hi - lo || 1);
+  let lo = Math.min(...valid), hi = Math.max(...valid);
+  const span = (hi - lo) || Math.max(1, hi * 0.05);
+  lo -= span * 0.08; hi += span * 0.08;
+  const y = v => pad.t + ih - ih * (v - lo) / (hi - lo);
   axisLabels(f, lo, hi, n, v => v.toFixed(1));
   genMarker(f, n);
   const pts = [], segs = [];
