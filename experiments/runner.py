@@ -62,7 +62,9 @@ def base_parser(description: str, gens: int = 30, seeds: int = 3) -> argparse.Ar
     p = argparse.ArgumentParser(description=description)
     p.add_argument("--gens", type=int, default=gens, help=f"generations per run (default {gens})")
     p.add_argument("--seeds", type=int, default=seeds, help=f"number of seeds per variant (default {seeds})")
-    p.add_argument("--track", default="racetrack", choices=TRACK_NAMES, help="training track")
+    p.add_argument("--track", default="racetrack", choices=TRACK_NAMES, help="training track (fixed mode)")
+    p.add_argument("--track-mode", default="fixed", choices=["fixed", "random", "poet"],
+                   help="fixed: always --track; random: a new generated track every generation")
     p.add_argument("--population", type=int, default=None, help="override population size")
     p.add_argument("--max-time", type=float, default=None, help="override simulated seconds per race")
     p.add_argument("--laps", type=int, default=None, help="override laps per race")
@@ -74,6 +76,7 @@ def base_parser(description: str, gens: int = 30, seeds: int = 3) -> argparse.Ar
 def base_config(args: argparse.Namespace) -> Config:
     cfg = Config()
     cfg.race.track = args.track
+    cfg.race.track_mode = args.track_mode
     if args.population is not None:
         cfg.evolution.population = args.population
     if args.max_time is not None:

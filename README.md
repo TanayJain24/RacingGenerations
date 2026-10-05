@@ -15,8 +15,8 @@ Three algorithms and three training regimes can be mixed freely:
 
 | Track mode | Each generation races on |
 |---|---|
-| **fixed** | the same track (drivers can memorise it) |
-| **random** | brand-new procedurally generated tracks (half clockwise), so drivers must learn to *drive* |
+| **fixed** | the same track (drivers can memorise it) — `--track racetrack` |
+| **random** (default) | a brand-new procedurally generated track every generation (half clockwise), so drivers must learn to *drive* |
 | **poet** | a POET-style curriculum: difficulty levels are added when the drivers solve the current ones, but only if a new level is neither impossible nor trivial for the best drivers (POET's "minimal criterion"); every generation races a fresh layout at each level |
 
 ### Key result: memorising vs. learning to drive
@@ -178,7 +178,7 @@ Per generation (`evolution/population.py::next_generation`):
 ## Experiments
 
 All scripts run headless, write CSVs and PNGs to `experiments/results/<name>/`, and share
-`--gens`, `--seeds`, `--track`, `--population`, `--max-time`, `--laps`, `--out`, `--quiet`:
+`--gens`, `--seeds`, `--track`, `--track-mode` (default `fixed`; `random` = a new track every generation), `--population`, `--max-time`, `--laps`, `--out`, `--quiet`:
 
 ```bash
 .venv/bin/python -m experiments.mutation_experiment   --gens 30 --seeds 3   # rates 0.01/0.05/0.10/0.25

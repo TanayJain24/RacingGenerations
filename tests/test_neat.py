@@ -15,6 +15,7 @@ N_IN = 6
 
 def _neat(pop=30, seed=0, **neat):
     cfg = Config()
+    cfg.race.track_mode = "fixed"   # deterministic track: best fitness can't drop
     cfg.evolution.population = pop
     for k, v in neat.items():
         setattr(cfg.neat, k, v)
@@ -305,6 +306,7 @@ def test_state_round_trip_continues_identically():
 
 def test_trainer_runs_neat_learns_and_saves(tmp_path):
     cfg = Config()
+    cfg.race.track_mode = "fixed"   # deterministic track: best fitness can't drop
     cfg.evolution.algorithm = "neat"
     cfg.evolution.population = 40
     cfg.race.max_time = 20

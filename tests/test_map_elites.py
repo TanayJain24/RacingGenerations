@@ -11,6 +11,7 @@ from evolution.population import CROSSOVER, MUTANT, RANDOM
 
 def _alg(population=20, random_init=30, seed=0, n_inputs=6):
     cfg = Config()
+    cfg.race.track_mode = "fixed"   # deterministic track: best fitness can't drop
     cfg.network.hidden = (4,)
     cfg.evolution.population = population
     cfg.map_elites.random_init = random_init
@@ -137,6 +138,7 @@ def test_iso_line_variation():
 @pytest.fixture(scope="module")
 def trained(tmp_path_factory):
     cfg = Config()
+    cfg.race.track_mode = "fixed"   # deterministic track: best fitness can't drop
     cfg.evolution.algorithm = "map_elites"
     cfg.evolution.population = 40
     cfg.map_elites.random_init = 40

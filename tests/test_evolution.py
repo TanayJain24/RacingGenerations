@@ -69,6 +69,7 @@ def test_selection():
 @pytest.fixture(scope="module")
 def trained():
     cfg = Config()
+    cfg.race.track_mode = "fixed"   # deterministic track: best fitness can't drop
     cfg.evolution.population = 40
     cfg.race.max_time = 30.0
     t = Trainer(cfg, seed=0)
@@ -119,6 +120,7 @@ def test_save_load_roundtrip(trained, tmp_path):
 def test_lineage_records_origin_parents_and_family(tmp_path):
     from evolution.population import CROSSOVER, ELITE, MUTANT
     cfg = Config()
+    cfg.race.track_mode = "fixed"   # deterministic track: best fitness can't drop
     cfg.evolution.population = 30
     cfg.evolution.elite = 3
     cfg.race.max_time = 10.0
@@ -138,3 +140,19 @@ def test_lineage_records_origin_parents_and_family(tmp_path):
     t2 = Trainer.load(t.save(tmp_path / "run.npz"))
     np.testing.assert_array_equal(t2.lineage["parent_a"], lin["parent_a"])
     np.testing.assert_allclose(t2.lineage_of(2)["hue"], t.lineage_of(2)["hue"])
+
+
+def test_random_mode_uses_a_new_track_every_generation_and_replays_exactly():
+    from evolution.population import compute_fitness
+    cfg = Config()
+    assert cfg.race.track_mode == "random"          # the default
+    cfg.evolution.population = 20
+    cfg.race.max_time = 15.0
+    t = Trainer(cfg, seed=3)
+    for _ in range(4):
+        t.run_generation()
+    specs = [t.specs_of(g)[0] for g in range(1, 5)]
+    assert len(set(specs)) == 4 and all(s.startswith("random:") for s in specs)
+    race = t.replay_race(t.policy_of(2), t.track_of(2))
+    race.run()
+    np.testing.assert_allclose(compute_fitness(race.sim, cfg.fitness), t.fitness_of(2), atol=1e-3)

@@ -75,7 +75,7 @@ class RaceConfig:
     #   "fixed"  - always `track`
     #   "random" - `tracks_per_gen` brand-new procedurally generated tracks every generation
     #   "poet"   - a curriculum of generated tracks that gets harder as the drivers improve
-    track_mode: str = "fixed"
+    track_mode: str = "random"
     tracks_per_gen: int = 1
     random_difficulty: float = 0.4   # 0 = gentle, 1 = tight & twisty (random mode)
 
