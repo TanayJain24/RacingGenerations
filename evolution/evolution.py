@@ -17,7 +17,7 @@ import numpy as np
 from ai.driver import Drivers
 from ai.neural_network import NetworkLayout
 from config import Config
-from evolution.population import fitness_components, next_generation
+from evolution.population import RANDOM, fitness_components, next_generation_with_lineage
 from simulation.environment import CRASHED, FINISHED, STUCK, WRONG_WAY, RaceSimulation
 from simulation.tracks import Track, load_track
 
@@ -25,6 +25,11 @@ from simulation.tracks import Track, load_track
 def _f32(genomes: np.ndarray) -> np.ndarray:
     """Round genomes to float32 precision so stored generations replay bit-for-bit."""
     return genomes.astype(np.float32).astype(np.float64)
+
+
+def _unknown_lineage(n: int) -> dict[str, np.ndarray]:
+    return {"origin": np.full(n, -1), "parent_a": np.full(n, -1), "parent_b": np.full(n, -1),
+            "hue": np.linspace(0, 360, n, endpoint=False)}
 
 
 class Race:
@@ -99,6 +104,12 @@ class Trainer:
         self.history: list[GenerationStats] = []
         self.generation_genomes: list[np.ndarray] = []   # every genome of every generation (float32)
         self.generation_fitness: list[np.ndarray] = []
+        self.generation_lineage: list[dict[str, np.ndarray]] = []
+        n = len(self.genomes)
+        # family hue: generation-1 drivers get evenly spaced colours; children inherit their parent's
+        self._hue_rng = np.random.default_rng(None if self.seed is None else self.seed + 1)
+        self.lineage = {"origin": np.full(n, RANDOM), "parent_a": np.full(n, -1), "parent_b": np.full(n, -1),
+                        "hue": self._hue_rng.permutation(np.linspace(0, 360, n, endpoint=False))}
         self.best_genomes: list[np.ndarray] = []   # best genome of each generation
         self.best_fitness_ever = -np.inf
         self.best_genome_ever: np.ndarray | None = None
@@ -160,12 +171,18 @@ class Trainer:
         self.best_genomes.append(self.genomes[best].copy())
         self.generation_genomes.append(self.genomes.astype(np.float32))
         self.generation_fitness.append(fitness.astype(np.float32))
+        self.generation_lineage.append({k: v.copy() for k, v in self.lineage.items()})
         if fitness[best] > self.best_fitness_ever:
             self.best_fitness_ever = float(fitness[best])
             self.best_genome_ever = self.genomes[best].copy()
             self.best_generation_ever = self.generation
 
-        self.genomes = _f32(next_generation(self.genomes, fitness, cfg.evolution, self.rng))
+        genomes, lineage = next_generation_with_lineage(self.genomes, fitness, cfg.evolution, self.rng)
+        hue = self.lineage["hue"][lineage["parent_a"]]
+        children = lineage["origin"] != 1   # elites keep their colour exactly; children drift slightly
+        hue = np.where(children, hue + self._hue_rng.normal(0, 4, len(hue)), hue) % 360
+        self.lineage = {**lineage, "hue": hue}
+        self.genomes = _f32(genomes)
         self.generation += 1
         self._start_race()
         return stats
@@ -208,6 +225,11 @@ class Trainer:
         """All genomes of a (1-based) completed generation, in car order."""
         return self.generation_genomes[generation - 1].astype(np.float64)
 
+    def lineage_of(self, generation: int) -> dict[str, np.ndarray]:
+        if generation - 1 < len(self.generation_lineage):
+            return self.generation_lineage[generation - 1]
+        return _unknown_lineage(len(self.generation_genomes[generation - 1]))
+
     def fitness_of(self, generation: int) -> np.ndarray:
         return self.generation_fitness[generation - 1].astype(np.float64)
 
@@ -233,6 +255,9 @@ class Trainer:
             else np.zeros((0, self.layout.n_params), np.float32),
             gen_fitness=np.concatenate(self.generation_fitness) if self.generation_fitness else np.zeros(0, np.float32),
             gen_sizes=np.array([len(g) for g in self.generation_genomes], dtype=int),
+            **{f"lin_{k}": np.concatenate([l[k] for l in self.generation_lineage]) if self.generation_lineage
+               else np.zeros(0) for k in ("origin", "parent_a", "parent_b", "hue")},
+            **{f"cur_{k}": v for k, v in self.lineage.items()},
             meta=json.dumps({
                 "generation": self.generation,
                 "seed": self.seed,
@@ -261,5 +286,12 @@ class Trainer:
             cuts = np.cumsum(d["gen_sizes"])[:-1]
             t.generation_genomes = np.split(d["gen_genomes"], cuts) if len(d["gen_sizes"]) else []
             t.generation_fitness = np.split(d["gen_fitness"], cuts) if len(d["gen_sizes"]) else []
+        if "lin_hue" in d and len(d["lin_hue"]) and "gen_sizes" in d:
+            parts = {k: np.split(d[f"lin_{k}"], cuts) for k in ("origin", "parent_a", "parent_b", "hue")}
+            t.generation_lineage = [{k: parts[k][i] for k in parts} for i in range(len(d["gen_sizes"]))]
+            t.lineage = {k: d[f"cur_{k}"] for k in ("origin", "parent_a", "parent_b", "hue")}
+        else:   # saved before lineage was recorded: origin unknown (-1) until new generations are bred
+            t.generation_lineage = [_unknown_lineage(len(g)) for g in t.generation_genomes]
+            t.lineage = _unknown_lineage(len(t.genomes))
         t._start_race()
         return t

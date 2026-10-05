@@ -114,3 +114,27 @@ def test_save_load_roundtrip(trained, tmp_path):
                 assert w == v, k
     assert t2.cfg.to_dict() == trained.cfg.to_dict()
     t2.run_generation()   # still trainable
+
+
+def test_lineage_records_origin_parents_and_family(tmp_path):
+    from evolution.population import CROSSOVER, ELITE, MUTANT
+    cfg = Config()
+    cfg.evolution.population = 30
+    cfg.evolution.elite = 3
+    cfg.race.max_time = 10.0
+    t = Trainer(cfg, seed=5)
+    for _ in range(3):
+        t.run_generation()
+    lin, prev_fit = t.lineage, t.fitness_of(3)
+    assert len(lin["origin"]) == 30
+    # elites are the previous generation's top cars, in rank order, and keep their colour
+    np.testing.assert_array_equal(lin["parent_a"][:3], np.argsort(-prev_fit, kind="stable")[:3])
+    assert (lin["origin"][:3] == ELITE).all()
+    np.testing.assert_allclose(lin["hue"][:3], t.lineage_of(3)["hue"][lin["parent_a"][:3]])
+    children = lin["origin"][3:]
+    assert np.isin(children, [MUTANT, CROSSOVER]).all()
+    assert ((lin["parent_b"][3:] >= 0) == (children == CROSSOVER)).all()
+    # lineage survives save/load
+    t2 = Trainer.load(t.save(tmp_path / "run.npz"))
+    np.testing.assert_array_equal(t2.lineage["parent_a"], lin["parent_a"])
+    np.testing.assert_allclose(t2.lineage_of(2)["hue"], t.lineage_of(2)["hue"])

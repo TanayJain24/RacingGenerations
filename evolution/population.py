@@ -59,9 +59,18 @@ def compute_fitness(sim: RaceSimulation, f: FitnessConfig) -> np.ndarray:
     return sum(fitness_components(sim, f).values())
 
 
-def next_generation(genomes: np.ndarray, fitness: np.ndarray, cfg: EvolutionConfig,
-                    rng: np.random.Generator) -> np.ndarray:
-    """Elitism + tournament selection among survivors + crossover + mutation."""
+# How a genome came to exist (see Lineage)
+RANDOM, ELITE, MUTANT, CROSSOVER = range(4)
+ORIGIN_NAMES = ["random", "elite", "mutant", "crossover", "unknown"]   # index -1 -> "unknown"
+
+
+def next_generation_with_lineage(genomes: np.ndarray, fitness: np.ndarray, cfg: EvolutionConfig,
+                                 rng: np.random.Generator) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Elitism + tournament selection among survivors + crossover + mutation.
+
+    Also returns where every new genome came from: its origin and the indices of its
+    parent(s) in the previous generation (-1 if none).
+    """
     size = cfg.population
     order = rank(fitness)
     n_elite = min(cfg.elite, size, len(genomes))
@@ -76,4 +85,15 @@ def next_generation(genomes: np.ndarray, fitness: np.ndarray, cfg: EvolutionConf
     if cross.any():
         children[cross] = uniform_crossover(children[cross], genomes[parents_b[cross]], rng)
     children = gaussian_mutation(children, cfg.mutation_rate, cfg.mutation_strength, rng)
-    return np.vstack([genomes[order[:n_elite]], children])
+
+    lineage = {
+        "origin": np.concatenate([np.full(n_elite, ELITE), np.where(cross, CROSSOVER, MUTANT)]),
+        "parent_a": np.concatenate([order[:n_elite], parents_a]),
+        "parent_b": np.concatenate([np.full(n_elite, -1), np.where(cross, parents_b, -1)]),
+    }
+    return np.vstack([genomes[order[:n_elite]], children]), lineage
+
+
+def next_generation(genomes: np.ndarray, fitness: np.ndarray, cfg: EvolutionConfig,
+                    rng: np.random.Generator) -> np.ndarray:
+    return next_generation_with_lineage(genomes, fitness, cfg, rng)[0]

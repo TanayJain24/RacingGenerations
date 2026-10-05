@@ -47,6 +47,16 @@
   #genBadge .value { font-size: 44px; font-weight: 600; line-height: 1; }
   #genBadge .sub { color: var(--muted); font-size: 12px; margin-top: 6px; }
   #legend { top: 16px; right: 18px; text-align: right; font-size: 12px; max-width: 46%; }
+  #colorBox { position: absolute; right: 18px; top: 16px; width: 300px; background: #0b1016dd; border: 1px solid var(--line);
+              border-radius: 8px; padding: 10px 12px; font: 11px/1.5 var(--mono); }
+  #colorBox .ttl { color: var(--muted); letter-spacing: .14em; margin-bottom: 6px; display: flex; justify-content: space-between; }
+  #colorBox .seg button { padding: 5px 0; font-size: 10.5px; }
+  #colorLegend { margin-top: 8px; color: var(--muted); }
+  #colorLegend .item { display: flex; align-items: center; gap: 7px; }
+  #colorLegend .sw { width: 11px; height: 11px; border-radius: 3px; flex: 0 0 auto; }
+  #colorLegend .grad { height: 8px; border-radius: 4px; margin: 4px 0 2px; }
+  #colorLegend .ends { display: flex; justify-content: space-between; }
+  #colorBox.hidden { display: none; }
   #legend div { margin-bottom: 4px; }
   #legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-left: 8px; vertical-align: -1px; }
   #trackName { bottom: 12px; left: 18px; color: var(--faint); font-size: 11px; }
@@ -194,6 +204,16 @@
         <div class="sub" id="badgeSub"></div>
       </div>
       <div id="legend" class="overlay"></div>
+      <div id="colorBox">
+        <div class="ttl"><span>CAR COLOUR MEANS</span></div>
+        <div class="seg" id="colorSeg">
+          <button data-mode="performance" title="rank by current score">Performance</button>
+          <button data-mode="origin" title="how evolution created the car">Origin</button>
+          <button data-mode="family" title="children inherit their parent's colour">Family</button>
+          <button data-mode="speed" title="current speed">Speed</button>
+        </div>
+        <div id="colorLegend"></div>
+      </div>
       <div id="trackName" class="overlay"></div>
       <div id="clickHint" class="overlay">click any car to look inside its brain</div>
     </div>
@@ -450,6 +470,7 @@ function connect() {
 
 function onFrame(f) {
   const prev = frame; frame = f;
+  computeRanks();
   if (f.track !== trackName) { trackName = f.track; loadTrack(); }
   if (f.genVersion !== lastGenVersion) { lastGenVersion = f.genVersion; loadHistory(); }
   if (f.selectVersion !== lastSelectVersion || (f.focus !== netCar && !netLoading)) { lastSelectVersion = f.selectVersion; loadNet(f.focus); }
@@ -482,14 +503,13 @@ function updateHud() {
     $("badgeSub").textContent = `${f.alive} racing · ${f.finished} finished · t = ${f.time.toFixed(1)} s`;
   }
   const leg = $("legend");
-  if (f.mode === "replay" && f.replayKind !== "generation") {
+  if (labelColors()) {
     leg.innerHTML = f.labels.map((l, i) => {
       const lt = f.lapTimes[i], st = carStatus(i);
       return `<div><span style="color:${f.colors[i]}">${l}</span> <span style="color:var(--muted)">${lt != null ? lt.toFixed(2) + " s" : STATUS[st]}</span><i style="background:${f.colors[i]}"></i></div>`;
     }).join("");
-  } else if (f.elite > 0) {
-    leg.innerHTML = `<div style="color:var(--muted)">gold outline = elite: unchanged copy of a top driver from the previous generation<i style="background:transparent;border:1.5px solid #ffd166"></i></div>`;
   } else leg.innerHTML = "";
+  $("colorBox").classList.toggle("hidden", labelColors());
 
   $("btnRun").textContent = f.mode === "replay" ? "Resume training" : f.running ? "Pause" : "Run";
   for (const b of $("speedSeg").children) b.classList.toggle("on", +b.dataset.v === f.speed);
@@ -720,12 +740,53 @@ function drawTrack(px) {
   }
 }
 
-function carColor(i) {
-  if (frame.mode === "replay" && frame.replayKind !== "generation") return frame.colors[i] || "#4cc9ff";
-  const id = frame.carIds ? frame.carIds[i] : i;
-  return `hsl(${(id * 137.508) % 360} 85% 62%)`;
+// ---------------------------------------------------------------- what a car's colour means
+const ORIGIN_COLORS = ["#c9d3df", "#ffd166", "#4cc9ff", "#b388ff"];   // random, elite, mutant, crossover
+const ORIGIN_LABELS = ["random (generation 1)", "elite — unchanged copy of a top driver", "mutant — mutated copy of one parent", "crossover — mix of two parents, then mutated"];
+let colorMode = "performance";
+try { colorMode = localStorage.getItem("colorMode") || colorMode; } catch (e) {}
+let perfRank = [];   // 0 = best score right now … 1 = worst
+
+const perfColor = t => `hsl(${Math.round(140 * (1 - t))} 80% 55%)`;
+const speedColor = t => `hsl(${Math.round(215 * (1 - Math.min(1, t)))} 85% 60%)`;
+function computeRanks() {
+  const f = frame, score = f.fitness, n = f.n;
+  const idx = [...Array(n).keys()].sort((a, b) => score[b] - score[a]);
+  perfRank = new Array(n);
+  idx.forEach((car, r) => perfRank[car] = n > 1 ? r / (n - 1) : 0);
 }
-const isElite = i => frame.elite > 0 && i < frame.elite && (frame.mode === "train" || frame.replayKind === "generation");
+const labelColors = () => frame.mode === "replay" && frame.replayKind !== "generation" && frame.replayKind !== "best";
+function carColor(i) {
+  if (labelColors()) return frame.colors[i] || "#4cc9ff";
+  const lin = frame.lineage;
+  switch (colorMode) {
+    case "origin": return lin && lin.origin[i] >= 0 ? ORIGIN_COLORS[lin.origin[i]] : "#5d6878";
+    case "family": return lin ? `hsl(${lin.hue[i]} 75% 62%)` : "#c9d3df";
+    case "speed": return speedColor(frame.speeds[i] / 30);
+    default: return perfColor(perfRank[i] ?? 0.5);
+  }
+}
+function renderColorLegend() {
+  for (const b of $("colorSeg").children) b.classList.toggle("on", b.dataset.mode === colorMode);
+  const L = $("colorLegend");
+  const grad = (fn, a, b) => `<div class="grad" style="background:linear-gradient(90deg,${[0, .25, .5, .75, 1].map(fn).join(",")})"></div><div class="ends"><span>${a}</span><span>${b}</span></div>`;
+  if (colorMode === "performance") L.innerHTML = grad(perfColor, "best score now", "worst") +
+    `<div style="margin-top:4px">Ranked by the score each car has earned so far this race.</div>`;
+  else if (colorMode === "speed") L.innerHTML = grad(t => speedColor(t), "stopped", "30 m/s");
+  else if (colorMode === "origin") L.innerHTML = ORIGIN_COLORS.map((c, k) =>
+    `<div class="item"><span class="sw" style="background:${c}"></span>${ORIGIN_LABELS[k]}</div>`).join("") +
+    `<div class="item"><span class="sw" style="background:#5d6878"></span>unknown (bred before this was recorded)</div>` +
+    `<div style="margin-top:4px">How evolution built each car from the previous generation.</div>`;
+  else L.innerHTML = `<div class="grad" style="background:linear-gradient(90deg,hsl(0 75% 62%),hsl(60 75% 62%),hsl(120 75% 62%),hsl(180 75% 62%),hsl(240 75% 62%),hsl(300 75% 62%),hsl(360 75% 62%))"></div>` +
+    `<div>Each generation-1 driver starts a family with its own colour. Children inherit their parent's colour (drifting slightly), so the colours that spread are the bloodlines that keep winning.</div>`;
+}
+$("colorSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  colorMode = b.dataset.mode;
+  try { localStorage.setItem("colorMode", colorMode); } catch (err) {}
+  renderColorLegend();
+});
+const isElite = i => frame.lineage ? frame.lineage.origin[i] === 1 : false;
 
 function drawTrails(px) {
   ctx.lineWidth = 1.2 * px * dpr; ctx.lineCap = "round";
@@ -763,7 +824,7 @@ function drawCars(px) {
       roundRect(-len / 2, -wid / 2, len, wid, wid * 0.3); ctx.fill();
       ctx.shadowBlur = 0;
       ctx.fillStyle = "#0b1016aa"; roundRect(len * 0.05, -wid * 0.36, len * 0.22, wid * 0.72, wid * 0.15); ctx.fill();
-      if (isElite(i)) {
+      if (isElite(i) && colorMode !== "origin") {
         ctx.strokeStyle = "#ffd166"; ctx.lineWidth = 1.3 * px * dpr;
         roundRect(-len / 2, -wid / 2, len, wid, wid * 0.3); ctx.stroke();
       }
@@ -845,7 +906,7 @@ function updateInspector(force) {
       ${f.selected == null ? "" : '<button class="icon" id="btnDeselect" title="Esc">✕ unpin</button>'}
     </div>
     <div class="carMeta">${genLabel} · rank <b style="color:var(--text)">${rank}</b> of ${f.n} by ${f.finalFitness ? "final" : "current"} fitness
-      ${isElite(i) ? '<br><span style="color:#ffd166">elite — an unchanged copy of a top driver from the previous generation</span>' : ""}
+      ${originText(car)}
       ${f.selected == null ? '<br><span style="color:var(--accent)">Showing the current leader.</span> Click a car on the track or in the leaderboard to pin it.' : ""}
       ${replay && f.replayKind === "generation" ? '<br><a href="#" id="watchAlone" style="color:var(--accent)">watch this car on its own</a>' : ""}</div>`;
   const ds = $("btnDeselect"); if (ds) ds.onclick = () => selectCar(null);
@@ -877,6 +938,22 @@ function updateInspector(force) {
   drawNet(car);
   const now = performance.now();
   if (force || now - lastLb > 300) { lastLb = now; renderLeaderboard(); }
+}
+
+function originText(car) {
+  const o = car.origin; if (!o) return "";
+  const prevGen = o.generation - 1;
+  const p = o.parents.map(x => `<b style="color:var(--text)">#${x.car}</b> (rank ${x.rank}/${x.of} in gen ${prevGen}, score ${fmt(x.fitness)})`);
+  const fam = `<span class="dot" style="background:hsl(${o.hue} 75% 62%);margin:0 4px 0 0"></span>family colour`;
+  const col = { random: ORIGIN_COLORS[0], elite: ORIGIN_COLORS[1], mutant: ORIGIN_COLORS[2], crossover: ORIGIN_COLORS[3] }[o.origin];
+  const what = {
+    random: "a random brain from generation 1 — no parents",
+    elite: `an <b style="color:${col}">elite</b>: an unchanged copy of ${p[0] || "a top driver"}`,
+    mutant: `a <b style="color:${col}">mutant</b>: a copy of ${p[0] || "a parent"} with random weight changes`,
+    crossover: `a <b style="color:${col}">crossover</b> of ${p[0]} and ${p[1]}, then mutated`,
+    unknown: "not recorded (this car was bred before parent tracking was added)",
+  }[o.origin];
+  return `<br>Origin: ${what} · ${fam}`;
 }
 
 function inputLabel(k) {
@@ -1215,6 +1292,7 @@ window.addEventListener("keydown", e => {
 });
 
 (async function init() {
+  renderColorLegend();
   await loadTrack(); await loadConfig(); await loadHistory();
   resize(); connect(); requestAnimationFrame(draw);
 })();

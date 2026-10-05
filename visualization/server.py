@@ -26,7 +26,7 @@ import numpy as np
 
 from config import Config
 from evolution.evolution import Race, Trainer
-from evolution.population import COMPONENT_OF, FITNESS_TERMS, fitness_components
+from evolution.population import COMPONENT_OF, FITNESS_TERMS, ORIGIN_NAMES, fitness_components
 from simulation.environment import FINISHED, RACING, STATUS_NAMES
 from simulation.tracks import TRACKS, TRACK_NAMES, Track, load_track
 
@@ -69,6 +69,7 @@ class Replay:
         self.car_ids = car_ids              # original car index of each replayed car
         self.paused = False
         self.hold = 0.0
+        self.lineage: dict | None = None   # origin / parents / family hue of each replayed car
 
 
 class Lab:
@@ -250,6 +251,7 @@ class Lab:
             race = t.replay_race(genomes, track)
             final = fit[ids] if same_track else None
             self.replay = Replay(race, kind if kind != "car" else "best", gen, labels, colors, final, ids)
+            self.replay.lineage = {k: v[ids] for k, v in t.lineage_of(gen).items()}
             if kind == "generation" and self.selected is not None and self.selected >= len(ids):
                 self.selected = None
         if self.replay.kind != "generation":
@@ -337,6 +339,8 @@ class Lab:
                 "fitness": fit_now.round(0).tolist(),
                 "finalFitness": rp.final_fitness.round(0).tolist() if rp and rp.final_fitness is not None else None,
                 "carIds": rp.car_ids if rp else None,
+                "speeds": c.speed.round(1).tolist(),
+                "lineage": self._lineage_json(),
                 "elite": t.cfg.evolution.elite if not rp and t.generation > 1 else
                 (t.cfg.evolution.elite if rp and rp.kind == "generation" and (rp.generation or 1) > 1 else 0),
                 "leader": leader,
@@ -351,6 +355,36 @@ class Lab:
             }
             out["car"] = self._inspect(race, focus, parts, fit_now, prog)
             return _clean(out)
+
+    def _current_lineage(self) -> tuple[dict | None, int]:
+        """Lineage of the cars on screen and the generation they belong to."""
+        if self.replay is None:
+            return self.trainer.lineage, self.trainer.generation
+        return self.replay.lineage, self.replay.generation or 0
+
+    def _lineage_json(self) -> dict | None:
+        lin, _ = self._current_lineage()
+        if lin is None:
+            return None
+        return {"origin": lin["origin"].astype(int).tolist(), "hue": lin["hue"].round(1).tolist()}
+
+    def _origin(self, i: int) -> dict | None:
+        """How car i was created, with its parents' standing in the previous generation."""
+        lin, gen = self._current_lineage()
+        if lin is None:
+            return None
+        info = {"origin": ORIGIN_NAMES[int(lin["origin"][i])], "generation": gen,
+                "hue": round(float(lin["hue"][i]), 1), "parents": []}
+        if gen > 1 and gen - 1 <= len(self.trainer.generation_fitness):
+            prev = self.trainer.fitness_of(gen - 1)
+            ranks = np.empty(len(prev), int)
+            ranks[np.argsort(-prev, kind="stable")] = np.arange(1, len(prev) + 1)
+            for key in ("parent_a", "parent_b"):
+                p = int(lin[key][i])
+                if p >= 0:
+                    info["parents"].append({"car": p, "rank": int(ranks[p]), "fitness": round(float(prev[p]), 1),
+                                            "of": len(prev)})
+        return info
 
     def _replay_duration(self) -> float | None:
         rp = self.replay
@@ -386,6 +420,7 @@ class Lab:
             "fitnessParts": {k: round(float(v[i]), 1) for k, v in parts.items()},
             "fitnessNow": round(float(fit_now[i]), 1),
             "finalFitness": None if not rp or rp.final_fitness is None else round(float(rp.final_fitness[i]), 1),
+            "origin": self._origin(i),
         }
 
     def network_json(self, car: int | None = None) -> dict:
