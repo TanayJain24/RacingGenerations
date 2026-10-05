@@ -56,8 +56,24 @@
   .brow { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .brow label { color: var(--muted); font: 11px var(--mono); letter-spacing: .12em; white-space: nowrap; }
   .brow input[type=range] { flex: 1; accent-color: var(--accent); min-width: 80px; }
-  #genPick { font: 600 15px var(--mono); min-width: 74px; text-align: center; }
   #genSummary { color: var(--muted); font: 11px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  #genSummary b { color: var(--text); font-weight: 600; }
+  .stripWrap { position: relative; flex: 1; min-width: 0; }
+  #strip { display: flex; gap: 4px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: thin; scrollbar-color: #2a3441 transparent; }
+  .gtile { flex: 0 0 auto; min-width: 46px; height: 46px; padding: 4px 6px 0; display: flex; flex-direction: column; align-items: center;
+           justify-content: space-between; position: relative; overflow: hidden; font-family: var(--mono); }
+  .gtile .g { font: 600 14px var(--mono); line-height: 1.1; }
+  .gtile .f { font-size: 9.5px; color: var(--muted); }
+  .gtile .fill { position: absolute; left: 0; right: 0; bottom: 0; background: #46e08a33; pointer-events: none; }
+  .gtile.sel { border-color: var(--accent); background: #123047; color: #bfe9ff; box-shadow: 0 0 0 1px var(--accent) inset; }
+  .gtile:hover .g { color: var(--accent); }
+  #btnLive { height: 46px; padding: 0 14px; font: 600 12px var(--mono); letter-spacing: .06em; flex: 0 0 auto; }
+  #btnLive.isLive { color: var(--good); border-color: #1f5a3a; background: #0f2a1d; }
+  #btnLive.goLive { color: #0b1016; background: var(--good); border-color: var(--good); }
+  .goto { display: flex; align-items: center; gap: 6px; color: var(--muted); font: 11px var(--mono); white-space: nowrap; }
+  .goto input { width: 64px; padding: 5px 6px; font-family: var(--mono); cursor: text; }
+  .goto button { padding: 5px 9px; }
+  #kindSeg { width: 210px; flex: 0 0 auto; }
   #replayRow { display: none; }
   #replayRow.show { display: flex; }
   #replayTitle { color: var(--accent); font: 600 11px var(--mono); letter-spacing: .06em; white-space: nowrap; }
@@ -184,23 +200,25 @@
 
     <div id="browser">
       <div class="brow">
-        <label>GENERATION</label>
-        <button class="icon" id="genPrev" title="previous generation (←)">◀</button>
-        <span id="genPick">—</span>
-        <button class="icon" id="genNext" title="next generation (→)">▶</button>
-        <input id="genSlider" type="range" min="1" max="1" value="1">
-        <button id="btnWatchGen" class="primary" title="Replay every car of this generation (Enter)">▶ Watch whole generation</button>
-        <button id="btnWatchBest" title="Replay only the best car of this generation">★ Its best driver</button>
-        <button id="btnCompare" title="Race the best drivers of several generations against each other (C)">Compare</button>
-        <button id="btnLive" title="Back to live training (L)">● Live</button>
+        <label title="Click a generation to replay all of its cars exactly as they raced">WATCH<br>GEN</label>
+        <div class="stripWrap"><div id="strip"></div></div>
+        <button id="btnLive" title="Back to live training (L)">● LIVE</button>
       </div>
-      <div class="brow"><span id="genSummary">Waiting for generation 1 to finish…</span></div>
+      <div class="brow">
+        <span id="genSummary">Generation 1 is racing. Once it finishes, a numbered tile appears above — click any tile to replay that whole generation.</span>
+        <span class="goto">go to gen <input id="gotoGen" type="number" min="1" placeholder="#"><button id="btnGoto" class="primary">▶ Watch</button></span>
+      </div>
       <div class="brow" id="replayRow">
         <span id="replayTitle"></span>
         <button class="icon" id="rpRestart" title="restart">⏮</button>
         <button class="icon" id="rpPause" title="pause / play (P)">⏸</button>
         <input id="timeSlider" type="range" min="0" max="60" step="0.1" value="0">
         <span id="timeLabel">0.0 / 0.0 s</span>
+        <div class="seg" id="kindSeg">
+          <button data-kind="generation" title="every car of this generation">All cars</button>
+          <button data-kind="best" title="only the best car of this generation">Best only</button>
+          <button data-kind="compare" title="best drivers of several generations side by side (C)">Compare</button>
+        </div>
       </div>
     </div>
   </div>
@@ -229,7 +247,7 @@
         </div>
       </section>
       <section>
-        <h2>Fitness <small>click a point to watch that generation</small></h2>
+        <h2>Fitness <small>click a point to replay that generation</small></h2>
         <div class="chart"><canvas id="fitChart" height="150"></canvas><div class="tip" id="fitTip"></div></div>
         <div class="chartLegend">
           <span><i style="background:var(--accent)"></i>best</span>
@@ -259,7 +277,7 @@
       <section>
         <h2>Track</h2>
         <select id="trackSel"></select>
-        <div class="hint">Switching keeps the population — a live generalisation test. A replay started while a different track is selected runs on that track.</div>
+        <div class="hint">During live training: changes the training track (the population is kept). While watching a replay: re-runs that replay on the chosen track, to test whether the drivers generalise.</div>
       </section>
       <section>
         <h2>View</h2>
@@ -289,7 +307,7 @@
         <div class="hint" id="netDesc"></div>
       </section>
       <div class="hint">
-        <kbd>Space</kbd> pause/resume training · <kbd>←</kbd><kbd>→</kbd> pick generation · <kbd>Enter</kbd> watch it ·
+        <kbd>Space</kbd> pause/resume training · <kbd>←</kbd><kbd>→</kbd> watch previous / next generation ·
         <kbd>P</kbd> pause replay · <kbd>L</kbd> live · <kbd>C</kbd> compare · <kbd>Esc</kbd> deselect car · <kbd>S</kbd> sensors · <kbd>F</kbd> follow
       </div>
     </div>
@@ -407,13 +425,8 @@ async function loadTrack() {
 }
 async function loadHistory() {
   history = (await fetch("/api/history").then(r => r.json())).history;
-  const n = history.length, s = $("genSlider");
-  const followLatest = viewGen === 0 || viewGen >= +s.max;
-  s.max = Math.max(1, n);
-  if (followLatest && !(frame && frame.mode === "replay")) viewGen = n;
-  viewGen = Math.min(viewGen, n);
-  s.value = viewGen || 1;
-  updateGenPick(); drawCharts(); updateStats(); renderGenTable(); renderRewardsHistory();
+  viewGen = Math.min(viewGen, history.length);
+  renderStrip(); updateGenPick(); drawCharts(); updateStats(); renderGenTable(); renderRewardsHistory();
 }
 async function loadConfig() {
   const c = await fetch("/api/config").then(r => r.json());
@@ -482,7 +495,17 @@ function updateHud() {
   for (const b of $("speedSeg").children) b.classList.toggle("on", +b.dataset.v === f.speed);
   $("sPop").textContent = f.n;
   $("sAlive").textContent = f.alive + " / " + f.finished;
-  $("btnLive").classList.toggle("primary", f.mode === "replay");
+  const live = $("btnLive");
+  live.className = f.mode === "replay" ? "goLive" : "isLive";
+  live.innerHTML = f.mode === "replay" ? `◀ BACK TO LIVE<br><span style="font-weight:400;font-size:10px">gen ${f.generation}</span>`
+                                       : `● LIVE<br><span style="font-weight:400;font-size:10px">gen ${f.generation}</span>`;
+  if (f.mode === "train" && (replayTrackOverride || $("trackSel").value !== f.track)) {
+    replayTrackOverride = null;
+    if (document.activeElement !== $("trackSel")) $("trackSel").value = f.track;
+  }
+  const replayingGen = f.mode === "replay" && f.replayKind !== "compare" ? f.replayGen : 0;
+  if (replayingGen !== viewGen) { viewGen = replayingGen; markStrip(); updateGenPick(); }
+  for (const b of $("kindSeg").children) b.classList.toggle("on", b.dataset.kind === f.replayKind);
 
   $("replayRow").classList.toggle("show", f.mode === "replay");
   if (f.mode === "replay") {
@@ -508,37 +531,64 @@ function updateStats() {
 }
 
 // ================================================================ generation browser
-function updateGenPick() {
-  const n = history.length;
-  $("genPick").textContent = n ? "Gen " + viewGen : "—";
-  for (const id of ["btnWatchGen", "btnWatchBest", "btnCompare", "genPrev", "genNext"]) $(id).disabled = !n;
-  const h = history[viewGen - 1];
-  $("genSummary").textContent = !h ? "Waiting for generation 1 to finish — past generations appear here and can be replayed any time." :
-    `Gen ${h.generation} on ${h.track}: best fitness ${fmt(h.best_fitness)} · avg ${fmt(h.avg_fitness)} · ` +
-    `${Math.round(h.completion_rate * 100)}% finished · ${Math.round(h.crash_rate * 100)}% crashed · ` +
-    `best lap ${h.best_lap == null ? "—" : h.best_lap.toFixed(2) + " s"}`;
+// viewGen = the generation being replayed (0 while watching live training)
+function renderStrip() {
+  const strip = $("strip");
+  const atEnd = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 30;
+  strip.innerHTML = history.map(h => `
+    <button class="gtile${h.generation === viewGen ? " sel" : ""}" data-gen="${h.generation}"
+      title="Generation ${h.generation}: ${Math.round(h.completion_rate * 100)}% finished · best lap ${h.best_lap == null ? "—" : h.best_lap.toFixed(2) + " s"} · click to watch all its cars">
+      <span class="fill" style="height:${Math.round(h.completion_rate * 100)}%"></span>
+      <span class="g">${h.generation}</span>
+      <span class="f">${h.best_lap == null ? Math.round(h.best_progress * 100) + "%" : h.best_lap.toFixed(1) + "s"}</span>
+    </button>`).join("");
+  if (atEnd) strip.scrollLeft = strip.scrollWidth;
+  $("gotoGen").max = history.length;
+}
+function markStrip() {
+  document.querySelectorAll(".gtile").forEach(t => t.classList.toggle("sel", +t.dataset.gen === viewGen));
+  const sel = document.querySelector(".gtile.sel");
+  if (sel) sel.scrollIntoView({ block: "nearest", inline: "nearest" });
   document.querySelectorAll("#genTable tr").forEach(tr => tr.classList.toggle("sel", +tr.dataset.gen === viewGen));
   drawCharts();
 }
-function pickGen(g, watch) {
-  const n = history.length; if (!n) return;
-  viewGen = Math.max(1, Math.min(n, g));
-  $("genSlider").value = viewGen;
-  updateGenPick();
-  // while already watching a whole generation, stepping switches the replay straight away
-  if (watch || (frame && frame.mode === "replay" && frame.replayKind === "generation")) watchGen(viewGen);
+function updateGenPick() {
+  const n = history.length, h = history[viewGen - 1];
+  if (!n) return;
+  if (!h) {
+    $("genSummary").innerHTML = `You're watching <b>live training</b>. Click a numbered tile above to replay that whole generation — ` +
+      `tiles show the generation number, its best lap (or how far the best car got) and a green fill for how many cars finished.`;
+    return;
+  }
+  const other = frame && frame.mode === "replay" && frame.track !== h.track;
+  $("genSummary").innerHTML = (other
+    ? `<b>Generation ${h.generation} on a new track: ${frame.track}</b> (it trained on ${h.track}) — originally: `
+    : `<b>Replaying generation ${h.generation}</b> exactly as it raced on ${h.track}: `) +
+    `best fitness ${fmt(h.best_fitness)} · ${Math.round(h.completion_rate * 100)}% finished · ${Math.round(h.crash_rate * 100)}% crashed · ` +
+    `best lap ${h.best_lap == null ? "—" : h.best_lap.toFixed(2) + " s"} · training is paused`;
 }
-function replayTrackFor(h) { const sel = $("trackSel").value; return h && sel !== h.track ? sel : null; }
-function watchGen(g) { post({ cmd: "watch", kind: "generation", gen: g, track: replayTrackFor(history[g - 1]) }); }
-function watchBest(g) { post({ cmd: "watch", kind: "best", gen: g, track: replayTrackFor(history[g - 1]) }); }
+function pickGen(g) {
+  const n = history.length; if (!n) return;
+  watchGen(Math.max(1, Math.min(n, g)));
+}
+// Replays run on the generation's own track unless the user picks another track while watching
+let replayTrackOverride = null;
+function replayTrackFor(h) { return replayTrackOverride && h && replayTrackOverride !== h.track ? replayTrackOverride : null; }
+function watchGen(g) { viewGen = g; markStrip(); updateGenPick(); post({ cmd: "watch", kind: "generation", gen: g, track: replayTrackFor(history[g - 1]) }); }
+function watchBest(g) { viewGen = g; markStrip(); updateGenPick(); post({ cmd: "watch", kind: "best", gen: g, track: replayTrackFor(history[g - 1]) }); }
+function watchCompare() { post({ cmd: "watch", kind: "compare", track: replayTrackFor(history.at(-1)) }); }
 
-$("genSlider").oninput = () => pickGen(+$("genSlider").value, false);
-$("genPrev").onclick = () => pickGen(viewGen - 1, false);
-$("genNext").onclick = () => pickGen(viewGen + 1, false);
-$("btnWatchGen").onclick = () => watchGen(viewGen);
-$("btnWatchBest").onclick = () => watchBest(viewGen);
-$("btnCompare").onclick = () => post({ cmd: "watch", kind: "compare", track: replayTrackFor(history.at(-1)) });
+$("strip").addEventListener("click", e => { const t = e.target.closest(".gtile"); if (t) watchGen(+t.dataset.gen); });
+$("btnGoto").onclick = () => { const g = +$("gotoGen").value; if (g) pickGen(g); else flash("type a generation number first"); };
+$("gotoGen").addEventListener("keydown", e => { if (e.key === "Enter") $("btnGoto").click(); });
 $("btnLive").onclick = () => post({ cmd: "exit_replay" });
+$("kindSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b || !frame) return;
+  const g = frame.replayGen || viewGen || history.length;
+  if (b.dataset.kind === "generation") watchGen(g);
+  else if (b.dataset.kind === "best") watchBest(g);
+  else watchCompare();
+});
 $("rpPause").onclick = () => post({ cmd: "replay_pause" });
 $("rpRestart").onclick = () => post({ cmd: "replay_restart" });
 let seeking = false;
@@ -560,8 +610,8 @@ function renderGenTable() {
 }
 $("genTable").addEventListener("click", e => {
   const b = e.target.closest("[data-best]");
-  if (b) { viewGen = +b.dataset.best; $("genSlider").value = viewGen; updateGenPick(); watchBest(viewGen); return; }
-  const tr = e.target.closest("tr"); if (tr) pickGen(+tr.dataset.gen, true);
+  if (b) { watchBest(+b.dataset.best); return; }
+  const tr = e.target.closest("tr"); if (tr) watchGen(+tr.dataset.gen);
 });
 
 // ================================================================ tabs
@@ -1121,7 +1171,7 @@ for (const c of Object.values(charts)) {
   };
   c.el.addEventListener("mousemove", e => { c.hover = idx(e); drawCharts(); });
   c.el.addEventListener("mouseleave", () => { c.hover = null; drawCharts(); });
-  c.el.addEventListener("click", e => { const i = idx(e); if (i != null) pickGen(history[i].generation, true); });
+  c.el.addEventListener("click", e => { const i = idx(e); if (i != null) watchGen(history[i].generation); });
 }
 
 // ================================================================ controls
@@ -1130,7 +1180,16 @@ $("btnGen1").onclick = () => post({ cmd: "run_gens", n: 1 });
 $("btnGen10").onclick = () => post({ cmd: "run_gens", n: 10 });
 $("btnGen100").onclick = () => post({ cmd: "run_gens", n: 100 });
 for (const b of $("speedSeg").children) b.onclick = () => post({ cmd: "speed", value: +b.dataset.v });
-$("trackSel").onchange = () => { if (!frame || frame.mode !== "replay") post({ cmd: "track", name: $("trackSel").value }); };
+$("trackSel").onchange = () => {
+  const name = $("trackSel").value;
+  if (frame && frame.mode === "replay") {          // generalisation test: re-run this replay on another track
+    replayTrackOverride = name;
+    const g = frame.replayGen || history.length;
+    if (frame.replayKind === "generation") watchGen(g);
+    else if (frame.replayKind === "compare") watchCompare();
+    else watchBest(g);
+  } else post({ cmd: "track", name });               // change the training track
+};
 const toggle = (id, get, set) => { $(id).onclick = () => { set(!get()); $(id).classList.toggle("on", get()); }; };
 toggle("btnSensors", () => showSensors, v => showSensors = v);
 toggle("btnTrails", () => showTrails, v => showTrails = v);
@@ -1145,12 +1204,11 @@ $("btnLoad").onclick = () => post({ cmd: "load" }).then(() => { loadConfig(); lo
 window.addEventListener("keydown", e => {
   if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName) && e.target.type !== "range") return;
   if (e.code === "Space") { e.preventDefault(); post({ cmd: "toggle_run" }); }
-  else if (e.key === "ArrowLeft") { e.preventDefault(); pickGen(viewGen - 1, false); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); pickGen(viewGen + 1, false); }
-  else if (e.key === "Enter") watchGen(viewGen);
+  else if (e.key === "ArrowLeft") { e.preventDefault(); pickGen(viewGen ? viewGen - 1 : history.length); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); if (viewGen) pickGen(viewGen + 1); }
   else if (e.key === "p") post({ cmd: "replay_pause" });
   else if (e.key === "l") post({ cmd: "exit_replay" });
-  else if (e.key === "c") $("btnCompare").click();
+  else if (e.key === "c") watchCompare();
   else if (e.key === "Escape") selectCar(null);
   else if (e.key === "s") $("btnSensors").click();
   else if (e.key === "f") $("btnFollow").click();
