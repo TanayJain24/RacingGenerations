@@ -555,7 +555,9 @@ class Lab:
                      "stuckDistance": race.stuck_distance, "wrongWay": race.wrong_way_distance,
                      "trackLength": round(self.trainer.track.length, 1)}
             layout = self.trainer.layout
-            network = layout.describe() if layout is not None else "NEAT: structure evolves per driver"
+            network = layout.describe() if layout is not None else \
+                {"neat": "NEAT: structure evolves per driver", "layers": "layers and neurons evolve per driver"}.get(\
+                    self.trainer.algorithm.name, "evolving")
             return {"config": cfg.to_dict(), "network": network,
                     "algorithms": ALGORITHMS, "curricula": CURRICULA,
                     "fitnessTerms": terms, "rules": rules,

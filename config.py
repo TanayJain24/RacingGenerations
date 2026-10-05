@@ -49,7 +49,7 @@ class FitnessConfig:
 
 @dataclass
 class EvolutionConfig:
-    algorithm: str = "ga"          # "ga" | "map_elites" | "neat"
+    algorithm: str = "ga"          # "ga" | "map_elites" | "neat" | "layers"
     population: int = 100
     elite: int = 5                 # copied unchanged into the next generation
     survivor_frac: float = 0.2     # top fraction allowed to reproduce
@@ -112,6 +112,22 @@ class NeatConfig:
 
 
 @dataclass
+class LayersConfig:
+    # Layer evolution: a layered network whose depth and widths evolve
+    initial_hidden: tuple = (8,)   # every generation-1 driver starts with this shape
+    min_layers: int = 0            # hidden layers (0 lets evolution drop to a direct sensors -> controls brain)
+    max_layers: int = 5            # hidden layers
+    max_neurons: int = 32          # per hidden layer
+    add_neuron_rate: float = 0.10  # per child
+    remove_neuron_rate: float = 0.10
+    add_layer_rate: float = 0.03
+    remove_layer_rate: float = 0.03
+    # Selection pressure towards small brains: fitness used for ranking minus this x parameters.
+    # (The fitness shown everywhere else is unchanged.)
+    complexity_penalty: float = 0.02
+
+
+@dataclass
 class PoetConfig:
     max_active: int = 4            # tracks trained on at once
     start_difficulty: float = 0.1
@@ -137,6 +153,7 @@ class Config:
     race: RaceConfig = field(default_factory=RaceConfig)
     map_elites: MapElitesConfig = field(default_factory=MapElitesConfig)
     neat: NeatConfig = field(default_factory=NeatConfig)
+    layers: LayersConfig = field(default_factory=LayersConfig)
     poet: PoetConfig = field(default_factory=PoetConfig)
 
     def to_dict(self) -> dict:

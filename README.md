@@ -12,12 +12,18 @@ Three algorithms and three training regimes can be mixed freely:
 | **Genetic algorithm** (default) | weights of a fixed `15 → 16 → 16 → 3` network; elitism, tournament selection, crossover, mutation |
 | **MAP-Elites** | the best driver for every *driving style* (average speed × distance from the centre line) — a map of different solutions, not one winner |
 | **NEAT** | the network's *structure* (neurons and connections) as well as its weights, with speciation |
+| **Layer evolution** | a layered network whose shape evolves: mutations **add / remove whole layers** and **add / remove neurons** (new neurons start with zero output weights, new layers near identity, removed layers are spliced as W₁·W₂); a small complexity penalty favours smaller brains |
 
 | Track mode | Each generation races on |
 |---|---|
 | **fixed** | the same track (drivers can memorise it) — `--track racetrack` |
 | **random** (default) | a brand-new procedurally generated track every generation (half clockwise), so drivers must learn to *drive* |
 | **poet** | a POET-style curriculum: difficulty levels are added when the drivers solve the current ones, but only if a new level is neither impossible nor trivial for the best drivers (POET's "minimal criterion"); every generation races a fresh layout at each level |
+
+**Observation (layer evolution):** starting from one hidden layer of 8 neurons on random tracks,
+evolution removed *every* hidden layer within ~20 generations — even with the complexity penalty
+set to 0 — converging on a direct sensors → controls network (48 weights). For these sensors,
+steering is close to a weighted sum of the inputs. Set `LayersConfig.min_layers` to force depth.
 
 ### Key result: memorising vs. learning to drive
 
@@ -87,7 +93,7 @@ from config import Config
 from evolution.evolution import Trainer
 
 cfg = Config()
-cfg.evolution.algorithm = "ga"        # or "map_elites", "neat"
+cfg.evolution.algorithm = "ga"        # or "map_elites", "neat", "layers"
 cfg.race.track_mode = "random"        # or "fixed", "poet"
 t = Trainer(cfg, seed=0)
 for stats in t.run(30):
@@ -111,12 +117,14 @@ ai/
   driver.py               network outputs -> steering / throttle / brake
   policy.py               Policy interface (act / subset / graph / node_values), MLPPolicy, MultiPolicy
   neat_network.py         NEATPolicy: batched evaluation of variable-topology networks
+  layered_network.py      LayeredGenome (structural edits) + LayeredPolicy (mixed shapes, batched)
   genome.py               save/load a single genome
 evolution/
   evolution.py            Race (sim + Policy), Trainer (generations over 1+ tracks, stats, replays, save/load)
   algorithms.py           Algorithm interface, GeneticAlgorithm, make_algorithm()
   map_elites.py           MAP-Elites archive over (speed, racing line)
   neat.py                 NEAT genomes, speciation, innovation tracking
+  layer_evolution.py      GA over networks that add/remove layers and neurons
   curriculum.py           which tracks each generation races: fixed / random
   poet.py                 POET-style track curriculum with a minimal criterion
   population.py           fitness function, GA next_generation() with lineage

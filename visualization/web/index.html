@@ -427,6 +427,13 @@
         <div class="chart" style="margin-top:10px"><canvas id="neatChart" height="110"></canvas></div>
         <div class="chartLegend"><span><i style="background:var(--accent)"></i>species</span><span><i style="background:var(--warn)"></i>avg hidden neurons</span><span><i style="background:#8b7bff"></i>avg connections ÷ 10</span></div>
       </section>
+      <section id="layersSection" class="lab-hidden">
+        <h2>Brain shapes <small>layers & neurons are evolving</small></h2>
+        <div id="shapeList" class="meters"></div>
+        <div class="chart" style="margin-top:10px"><canvas id="layersChart" height="110"></canvas></div>
+        <div class="chartLegend"><span><i style="background:#ffb547"></i>avg hidden layers</span><span><i style="background:#4cc9ff"></i>avg hidden neurons ÷ 10</span><span><i style="background:#8b7bff"></i>different shapes ÷ 10</span></div>
+        <div class="hint" id="layerMutations"></div>
+      </section>
       <section id="poetSection" class="lab-hidden">
         <h2>POET curriculum <small id="poetNext"></small></h2>
         <div id="poetActive"></div>
@@ -503,7 +510,7 @@ let viewGen = 0;              // generation picked in the browser (0 = follow th
 let net = null, netCar = -1, netLoading = false;
 let activeTab = "overview";
 let lastKind = null, lastAlgo = null, lab = null, algoInfo = {}, curricula = {}, pickedAlgo = null, pickedMode = null, algoConfirm = false;
-const ALGO_SHORT = { ga: "genetic algorithm", map_elites: "MAP-Elites", neat: "NEAT" };
+const ALGO_SHORT = { ga: "genetic algorithm", map_elites: "MAP-Elites", neat: "NEAT", layers: "layer evolution" };
 const cam = { x: 0, y: 0, s: 1 };
 let camEasing = 0;
 
@@ -764,10 +771,12 @@ let trackPath = null, dpr = 1;
 
 function resizeCharts() {
   dpr = window.devicePixelRatio || 1;
-  for (const id of ["fitChart", "lapChart", "mixChart", "netCanvas", "archiveCanvas", "neatChart", "poetChart"]) {
+  for (const id of ["fitChart", "lapChart", "mixChart", "netCanvas", "archiveCanvas", "neatChart", "poetChart", "layersChart"]) {
     const c = $(id), w = c.getBoundingClientRect().width;
     if (!w) continue;
-    c.width = Math.round(w * dpr); c.height = Math.round(+c.getAttribute("height") * dpr);
+    if (!c.dataset.h) c.dataset.h = c.getAttribute("height");   // CSS height, kept before we resize the bitmap
+    c.style.height = c.dataset.h + "px";
+    c.width = Math.round(w * dpr); c.height = Math.round(+c.dataset.h * dpr);
   }
 }
 function resize() {
@@ -1126,7 +1135,7 @@ function drawNet(car) {
   const conns = net.edges.length;
   $("netInfo").textContent = net.kind === "neat"
     ? `NEAT · ${hidden} hidden neurons · ${conns} connections`
-    : cols.map(c => c.length).join(" → ") + " neurons";
+    : cols.map(c => c.length).join(" → ") + (net.kind === "layers" ? ` · ${nCols - 2} hidden layer${nCols - 2 === 1 ? "" : "s"} (evolved)` : " neurons");
   const padL = 112 * dpr, padR = 64 * dpr, padT = 10 * dpr, padB = 18 * dpr;
   const pos = new Array(nodes.length);
   cols.forEach((ks, col) => {
@@ -1170,8 +1179,8 @@ function drawNet(car) {
     x.fillStyle = "#7a8696"; x.fillText(outText[o] || "", pos[k][0] + 11 * dpr, pos[k][1] + 10 * dpr);
   });
   x.textAlign = "center"; x.fillStyle = "#4a5563";
-  const names = nCols === 4 && net.kind !== "neat" ? ["inputs", "hidden 1", "hidden 2", "outputs"]
-    : Array.from({ length: nCols }, (_, i) => i === 0 ? "inputs" : i === nCols - 1 ? "outputs" : "");
+  const names = Array.from({ length: nCols }, (_, i) => i === 0 ? "inputs" : i === nCols - 1 ? "outputs"
+    : net.kind === "neat" ? "" : `hidden ${i}`);
   names.forEach((nm, j) => { if (nm) x.fillText(nm, padL + (W - padL - padR) * (nCols === 1 ? 0.5 : j / (nCols - 1)), H - 4 * dpr); });
 }
 
@@ -1200,10 +1209,12 @@ function renderLab() {
   const ui = lab.algorithmUI, cu = lab.curriculumUI;
   $("meSection").classList.toggle("lab-hidden", !(ui && ui.kind === "map_elites"));
   $("neatSection").classList.toggle("lab-hidden", !(ui && ui.kind === "neat"));
+  $("layersSection").classList.toggle("lab-hidden", !(ui && ui.kind === "layers"));
   $("poetSection").classList.toggle("lab-hidden", !(cu && cu.kind === "poet"));
   resizeCharts();
   if (ui && ui.kind === "map_elites") drawArchive(ui);
   if (ui && ui.kind === "neat") renderNeat(ui);
+  if (ui && ui.kind === "layers") renderLayers(ui);
   if (cu && cu.kind === "poet") renderPoet(cu);
 }
 $("algoCards").addEventListener("click", e => { const c = e.target.closest("[data-algo]"); if (!c) return; pickedAlgo = c.dataset.algo; algoConfirm = false; renderLab(); });
@@ -1283,6 +1294,29 @@ function renderNeat(ui) {
   const series = [[hs.map(h => h.extra.species), "#4cc9ff"], [hs.map(h => h.extra.avg_hidden_nodes), "#ffb547"], [hs.map(h => h.extra.avg_connections / 10), "#8b7bff"]];
   const hi = Math.max(1, ...series.flatMap(s => s[0])) * 1.1;
   x.font = `${10 * dpr}px ui-monospace, Menlo`; x.fillStyle = "#5d6878"; x.textAlign = "right"; x.fillText(hi.toFixed(0), pl - 4 * dpr, pt + 8 * dpr); x.fillText("0", pl - 4 * dpr, pt + ih);
+  for (const [vals, col] of series) line(x, vals.map((v, i) => [pl + iw * (hs.length === 1 ? 0.5 : i / (hs.length - 1)), pt + ih - ih * v / hi]), col, 1.6 * dpr);
+}
+
+// ---- Layer evolution
+function renderLayers(ui) {
+  const n = ui.architectures.reduce((a, s) => a + s.count, 0) || 1;
+  $("shapeList").innerHTML = ui.architectures.map(a => {
+    const hid = a.sizes.slice(1, -1);
+    const name = hid.length ? hid.join(" → ") : "no hidden layer";
+    return meterRow(name, a.count / n, 0, 1, `${a.count} car${a.count > 1 ? "s" : ""}`, "#ffb547");
+  }).join("") + `<span class="hint" style="grid-column:1/-1">${ui.shape_count} different shapes · avg ${ui.avg_layers.toFixed(2)} hidden layers, ${ui.avg_neurons.toFixed(1)} hidden neurons, ${Math.round(ui.avg_params)} weights</span>`;
+  const m = ui.mutations || {};
+  $("layerMutations").textContent = "Last breeding: " + (["add neuron", "remove neuron", "add layer", "remove layer"]
+    .map(k => `${m[k] || 0}× ${k}`).join(" · "));
+  const c = $("layersChart"), x = c.getContext("2d"); if (!c.width) return;
+  const W = c.width, H = c.height; x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, W, H);
+  const hs = history.filter(h => h.extra && h.extra.avg_layers != null); if (!hs.length) return;
+  const pl = 30 * dpr, pr = 6 * dpr, pt = 6 * dpr, pb = 14 * dpr, iw = W - pl - pr, ih = H - pt - pb;
+  const series = [[hs.map(h => h.extra.avg_layers), "#ffb547"], [hs.map(h => h.extra.avg_neurons / 10), "#4cc9ff"],
+                  [hs.map(h => h.extra.architectures / 10), "#8b7bff"]];
+  const hi = Math.max(1, ...series.flatMap(s => s[0])) * 1.1;
+  x.font = `${10 * dpr}px ui-monospace, Menlo`; x.fillStyle = "#5d6878"; x.textAlign = "right";
+  x.fillText(hi.toFixed(1), pl - 4 * dpr, pt + 8 * dpr); x.fillText("0", pl - 4 * dpr, pt + ih);
   for (const [vals, col] of series) line(x, vals.map((v, i) => [pl + iw * (hs.length === 1 ? 0.5 : i / (hs.length - 1)), pt + ih - ih * v / hi]), col, 1.6 * dpr);
 }
 

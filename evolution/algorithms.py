@@ -29,6 +29,7 @@ ALGORITHMS = {
     "ga": "Genetic algorithm · fixed network, elitism + tournament selection + crossover + mutation",
     "map_elites": "MAP-Elites · keeps the best driver for every driving style (speed × racing line)",
     "neat": "NEAT · evolves the network's structure (neurons and connections) as well as its weights",
+    "layers": "Layer evolution · a layered network that can add and remove whole layers and neurons",
 }
 
 
@@ -156,6 +157,9 @@ def make_algorithm(cfg: Config, n_inputs: int, rng: np.random.Generator, seed: i
     if name == "neat":
         from evolution.neat import NEAT
         return NEAT(cfg, n_inputs, rng, seed)
+    if name == "layers":
+        from evolution.layer_evolution import LayerEvolution
+        return LayerEvolution(cfg, n_inputs, rng, seed)
     raise KeyError(f"unknown algorithm {name!r}; choose from {list(ALGORITHMS)}")
 
 
@@ -168,4 +172,7 @@ def algorithm_class(name: str):
     if name == "neat":
         from evolution.neat import NEAT
         return NEAT
+    if name == "layers":
+        from evolution.layer_evolution import LayerEvolution
+        return LayerEvolution
     raise KeyError(name)
